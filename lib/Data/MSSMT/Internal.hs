@@ -24,9 +24,9 @@ module Data.MSSMT.Internal (
   -- * Hashing
   , native
   , hash_leaf
-  , hash_node
-  , hash_node_native
-  , hash_node_pure
+  , hash_node_split
+  , hash_node_split_native
+  , hash_node_split_pure
   , hash_node_aggregate
   , hash_node_aggregate_native
   , hash_node_aggregate_pure
@@ -157,11 +157,11 @@ hash_leaf v s = unsafe_hash . SHA256.hash $
 --   first 24 bytes of right, then the last 8 bytes of right || right
 --   sum || 0x80 || 0^39 || 640 (the message length in bits, as a
 --   big-endian 64-bit word).
-hash_node :: Hash -> Word64 -> Hash -> Word64 -> Hash
-hash_node l sl r sr
-  | native    = hash_node_native l sl r sr
-  | otherwise = hash_node_pure l sl r sr
-{-# INLINE hash_node #-}
+hash_node_split :: Hash -> Word64 -> Hash -> Word64 -> Hash
+hash_node_split l sl r sr
+  | native    = hash_node_split_native l sl r sr
+  | otherwise = hash_node_split_pure l sl r sr
+{-# INLINE hash_node_split #-}
 
 -- | sha256(left || right || sum), the Taproot Assets branch hash.
 --
@@ -197,9 +197,9 @@ iv = Hash
   0x6a09e667bb67ae85 0x3c6ef372a54ff53a
   0x510e527f9b05688c 0x1f83d9ab5be0cd19
 
--- | 'hash_node', via hardware SHA-256. Callers check 'native'.
-hash_node_native :: Hash -> Word64 -> Hash -> Word64 -> Hash
-hash_node_native l sl (Hash b0 b1 b2 b3) sr = case Exts.runRW# go of
+-- | 'hash_node_split', via hardware SHA-256. Callers check 'native'.
+hash_node_split_native :: Hash -> Word64 -> Hash -> Word64 -> Hash
+hash_node_split_native l sl (Hash b0 b1 b2 b3) sr = case Exts.runRW# go of
     (# _, h #) -> h
   where
     go s0 =
@@ -220,9 +220,9 @@ hash_node_native l sl (Hash b0 b1 b2 b3) sr = case Exts.runRW# go of
       case unIO (c_sha256_block st bk) s14 of { (# s15, () #) ->
       get_hash st s15 }}}}}}}}}}}}}}}
 
--- | 'hash_node', in pure Haskell.
-hash_node_pure :: Hash -> Word64 -> Hash -> Word64 -> Hash
-hash_node_pure (Hash a0 a1 a2 a3) sl (Hash b0 b1 b2 b3) sr =
+-- | 'hash_node_split', in pure Haskell.
+hash_node_split_pure :: Hash -> Word64 -> Hash -> Word64 -> Hash
+hash_node_split_pure (Hash a0 a1 a2 a3) sl (Hash b0 b1 b2 b3) sr =
   let !r0 = SHA256I.iv ()
       !r1 = SHA256I.update r0 $ SHA256I.B
         (hi a0) (lo a0) (hi a1) (lo a1) (hi a2) (lo a2) (hi a3) (lo a3)
@@ -321,7 +321,7 @@ get_hash a s0 =
 
 -- | A branch hashing scheme.
 data Scheme =
-    -- | Branches commit to each child's hash and sum, via 'hash_node'.
+    -- | Branches commit to each child's hash and sum, via 'hash_node_split'.
     Split
     -- | Branches commit to their children's hashes and the sum of their
     --   sums, via 'hash_node_aggregate', as in Taproot Assets.
@@ -330,7 +330,7 @@ data Scheme =
 
 -- branch hash under a scheme; callers rule out sum overflow
 hash_branch :: Scheme -> Hash -> Word64 -> Hash -> Word64 -> Hash
-hash_branch Split l sl r sr = hash_node l sl r sr
+hash_branch Split l sl r sr = hash_node_split l sl r sr
 hash_branch Aggregate l sl r sr = hash_node_aggregate l r (sl + sr)
 {-# INLINE hash_branch #-}
 

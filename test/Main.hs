@@ -84,10 +84,10 @@ hashing = testGroup "hashing" $ [
       Q.testProperty "hash_leaf ~ reference" $ \v -> Q.forAll big $ \s ->
         serialize_hash (I.hash_leaf (BS.pack v) s)
           Q.=== R.hash_leaf (BS.pack v) s
-    , split "hash_node_pure" I.hash_node_pure
+    , split "hash_node_split_pure" I.hash_node_split_pure
     , aggregate "hash_node_aggregate_pure" I.hash_node_aggregate_pure
     ]
-  <> [ split "hash_node_native" I.hash_node_native | I.native ]
+  <> [ split "hash_node_split_native" I.hash_node_split_native | I.native ]
   <> [ aggregate "hash_node_aggregate_native" I.hash_node_aggregate_native
      | I.native
      ]
@@ -96,7 +96,7 @@ hashing = testGroup "hashing" $ [
       Q.forAll gen_hash $ \l -> Q.forAll big $ \sl ->
       Q.forAll gen_hash $ \r -> Q.forAll big $ \sr ->
         serialize_hash (f l sl r sr)
-          Q.=== R.hash_node (serialize_hash l) sl (serialize_hash r) sr
+          Q.=== R.hash_node_split (serialize_hash l) sl (serialize_hash r) sr
     aggregate name f = Q.testProperty (name <> " ~ reference") $
       Q.forAll gen_hash $ \l -> Q.forAll gen_hash $ \r ->
       Q.forAll big $ \s ->

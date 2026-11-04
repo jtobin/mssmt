@@ -2,7 +2,7 @@
 
 module Reference (
     hash_leaf
-  , hash_node
+  , hash_node_split
   , hash_node_aggregate
   , root
   , root_aggregate
@@ -28,8 +28,8 @@ hash_leaf :: BS.ByteString -> Word64 -> BS.ByteString
 hash_leaf v s = sha256 (BSB.byteString v <> BSB.word64BE s)
 
 -- sha256(left || left sum || right || right sum)
-hash_node :: Branch
-hash_node l sl r sr = sha256 $
+hash_node_split :: Branch
+hash_node_split l sl r sr = sha256 $
   BSB.byteString l <> BSB.word64BE sl <> BSB.byteString r <> BSB.word64BE sr
 
 -- sha256(left || right || sum)
@@ -41,7 +41,7 @@ hash_node_aggregate l r s = sha256 $
 -- the root hash and sum of the tree holding the given leaves, keyed
 -- by 32-byte keys
 root :: M.Map BS.ByteString (BS.ByteString, Word64) -> (BS.ByteString, Word64)
-root = root_by hash_node
+root = root_by hash_node_split
 
 root_aggregate
   :: M.Map BS.ByteString (BS.ByteString, Word64) -> (BS.ByteString, Word64)
