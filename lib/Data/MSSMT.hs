@@ -6,38 +6,22 @@
 -- License: MIT
 -- Maintainer: Jared Tobin <jared@jtobin.io>
 --
--- A merkle-sum sparse merkle tree (MS-SMT).
+-- Merkle-sum sparse merkle trees (MS-SMTs).
 --
--- The tree has 2^256 leaves, addressed by 256-bit keys. Each leaf
--- holds a value and a sum, and commits to both via sha256(value ||
--- sum). Each branch commits to the hash and sum of each of its
--- children, via sha256(left || left sum || right || right sum), and
--- its sum is the sum of theirs. A subtree holding no leaves is the
--- full subtree of empty leaves (an empty value with zero sum), hashed
--- as any other.
+-- An MS-SMT has 2^256 leaves, addressed by 256-bit keys. Each leaf
+-- holds a value and a sum, and each branch commits to its children
+-- and to the sum of their sums. Branches can commit to their children
+-- in one of two ways, each with its own tree type:
+--
+-- * "Data.MSSMT.Split": each branch commits to the hash and sum of
+--   each of its children. This is the default, re-exported here.
+--
+-- * "Data.MSSMT.Aggregate": each branch commits to its children's
+--   hashes and the sum of their sums, as in Taproot Assets.
 
 module Data.MSSMT (
-  -- * Keys, hashes, and commitments
-    Key
-  , key
-  , Hash
-  , parse_hash
-  , serialize_hash
-  , Commitment(..)
-
-  -- * Tree
-  , Tree
-  , empty
-  , insert
-  , delete
-  , lookup
-  , root
-
-  -- * Proofs
-  , Proof(..)
-  , prove
-  , verify
+    module Data.MSSMT.Split
   ) where
 
-import Data.MSSMT.Internal
+import Data.MSSMT.Split
 import Prelude hiding (lookup)

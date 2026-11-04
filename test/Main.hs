@@ -9,6 +9,7 @@ import qualified Data.ByteString as BS
 import qualified Data.Map.Strict as M
 import Data.Maybe (isJust)
 import Data.MSSMT
+import qualified Data.MSSMT.Aggregate as Agg
 import qualified Data.MSSMT.Internal as I
 import Data.Word (Word32, Word64)
 import Prelude hiding (lookup)
@@ -161,9 +162,9 @@ kbit (I.Key bs) d = testBit (BS.index bs (d `quot` 8)) (d `rem` 8)
 
 -- every branch holds two or more leaves, and every leaf's key follows
 -- its path
-compact :: Tree -> Bool
+compact :: I.Tree -> Bool
 compact = isJust . go 0 [] where
-  go :: Int -> [Bool] -> Tree -> Maybe Int
+  go :: Int -> [Bool] -> I.Tree -> Maybe Int
   go _ _ I.Empty = Just 0
   go d path (I.Leaf _ _ k _)
     | reverse path == fmap (kbit k) [0 .. d - 1] = Just 1
@@ -174,12 +175,16 @@ compact = isJust . go 0 [] where
     if a + b >= 2 then Just (a + b) else Nothing
 
 -- whether a key's path ends at another key's leaf
-at_leaf :: Key -> Tree -> Bool
+at_leaf :: Key -> I.Tree -> Bool
 at_leaf k = go 0 where
   go d t = case t of
     I.Empty -> False
     I.Leaf _ _ k' _ -> k' /= k
     I.Node l _ r -> go (d + 1) (if kbit k d then r else l)
+
+-- the internal tree underlying a split tree
+build_raw :: [E] -> Maybe I.Tree
+build_raw = foldM (\t (E k v s) -> I.insert_with I.Split k v s t) I.empty
 
 with_tree :: [E] -> (Tree -> Q.Property) -> Q.Property
 with_tree es f = case build es of
@@ -204,17 +209,19 @@ properties = testGroup "properties" [
         in  (serialize_hash h, s) Q.=== R.root (raw (model es))
 
   , Q.testProperty "aggregate root agrees with the reference" $ \(Es _ es) ->
-      let ins t (E k v s) = I.insert_with I.Aggregate k v s t
-      in  case foldM ins empty es of
+      let ins t (E k v s) = Agg.insert k v s t
+      in  case foldM ins Agg.empty es of
             Nothing -> Q.counterexample "overflow" False
             Just t ->
-              let Commitment h s = I.root_with I.Aggregate t
+              let Commitment h s = Agg.root t
               in  (serialize_hash h, s) Q.=== R.root_aggregate (raw (model es))
 
   , Q.testProperty "trees are compact" $ \(Es _ es) ->
       Q.forAll (Q.sublistOf (M.keys (model es))) $ \ks ->
-        with_tree es $ \t ->
-          compact t Q..&&. compact (foldr delete t ks)
+        case build_raw es of
+          Nothing -> Q.counterexample "overflow" False
+          Just t ->
+            compact t Q..&&. compact (foldr (I.delete_with I.Split) t ks)
 
   , Q.testProperty "trees are independent of insertion history" $
       \(Es _ es) ->
@@ -239,7 +246,8 @@ properties = testGroup "properties" [
       Q.forAll (pick x) $ \k ->
         M.notMember k (model es) Q.==>
           with_tree es $ \t ->
-            Q.classify (at_leaf k t) "ends at another leaf" $
+            Q.classify (maybe False (at_leaf k) (build_raw es))
+              "ends at another leaf" $
               verify k mempty 0 (prove k t) (root t)
 
   , Q.testProperty "proofs reject a wrong value or sum" $ \(Es _ es) ->

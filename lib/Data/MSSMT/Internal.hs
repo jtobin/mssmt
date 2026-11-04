@@ -36,19 +36,14 @@ module Data.MSSMT.Internal (
   -- * Tree
   , Tree(..)
   , empty
-  , insert
   , insert_with
-  , delete
   , delete_with
   , lookup
-  , root
   , root_with
 
   -- * Proofs
   , Proof(..)
-  , prove
   , prove_with
-  , verify
   , verify_with
   ) where
 
@@ -244,13 +239,10 @@ insert_leaf sc k lh s v t0 = with_scratch $ \st bk ->
 empty :: Tree
 empty = Empty
 
--- | Insert a value and sum at a key, replacing any existing leaf.
+-- | Insert a value and sum at a key under a scheme, replacing any
+--   existing leaf.
 --
 --   Returns 'Nothing' if the tree's sum would overflow.
-insert :: Key -> BS.ByteString -> Word64 -> Tree -> Maybe Tree
-insert = insert_with Split
-
--- | 'insert', under a scheme.
 insert_with
   :: Scheme -> Key -> BS.ByteString -> Word64 -> Tree -> Maybe Tree
 insert_with sc k v s t
@@ -261,11 +253,7 @@ insert_with sc k v s t
   where
     rest = total t - maybe 0 snd (lookup k t)
 
--- | Delete the leaf at a key.
-delete :: Key -> Tree -> Tree
-delete = delete_with Split
-
--- | 'delete', under a scheme.
+-- | Delete the leaf at a key under a scheme.
 delete_with :: Scheme -> Key -> Tree -> Tree
 delete_with sc k t0 = case lookup k t0 of
   Nothing -> t0
@@ -291,11 +279,7 @@ lookup k = go 0 where
       | otherwise -> Nothing
     Node l _ r -> go (d + 1) (if bit k d then r else l)
 
--- | The tree's root commitment.
-root :: Tree -> Commitment
-root = root_with Split
-
--- | 'root', under a scheme.
+-- | The tree's root commitment under a scheme.
 root_with :: Scheme -> Tree -> Commitment
 root_with sc = commit sc 0
 
@@ -306,13 +290,9 @@ root_with sc = commit sc 0
 newtype Proof = Proof [Commitment]
   deriving (Eq, Show)
 
--- | Produce a proof for the leaf at a key.
+-- | Produce a proof for the leaf at a key under a scheme.
 --
 --   If no leaf exists at the key, this proves its exclusion.
-prove :: Key -> Tree -> Proof
-prove = prove_with Split
-
--- | 'prove', under a scheme.
 prove_with :: Scheme -> Key -> Tree -> Proof
 prove_with sc k t0 = with_scratch $ \st bk ->
   let -- empty siblings at depths j through j1 - 1
@@ -336,14 +316,11 @@ prove_with sc k t0 = with_scratch $ \st bk ->
           | otherwise -> go (d + 1) (commit sc (d + 1) r : acc) l s0
   in  go 0 [] t0
 
--- | Verify that a value and sum sit at a key, under a root.
+-- | Verify that a value and sum sit at a key, under a root and a
+--   scheme.
 --
 --   An empty value with zero sum verifies the key's exclusion. Proofs
 --   whose branch sums overflow are rejected.
-verify :: Key -> BS.ByteString -> Word64 -> Proof -> Commitment -> Bool
-verify = verify_with Split
-
--- | 'verify', under a scheme.
 verify_with
   :: Scheme -> Key -> BS.ByteString -> Word64 -> Proof -> Commitment
   -> Bool

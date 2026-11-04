@@ -25,8 +25,10 @@ library
       -Wall
   exposed-modules:
       Data.MSSMT
+    , Data.MSSMT.Aggregate
     , Data.MSSMT.Hash
     , Data.MSSMT.Internal
+    , Data.MSSMT.Split
   build-depends:
       base >= 4.11 && < 5
     , bytestring >= 0.10.2 && < 0.13

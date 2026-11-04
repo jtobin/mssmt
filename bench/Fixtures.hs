@@ -56,11 +56,15 @@ fixtures = Fixtures t (root t) k v s (prove k t) o (prove o t) n where
   t = build (leaves 1024)
   (k, v, s) = leaf_of 1
   o = key_of 0
-  n = near k t
+  n = near k raw
+  raw = case foldM ins I.empty (leaves 1024) of
+    Just r -> r
+    Nothing -> error "bang"
+  ins r (k', v', s') = I.insert_with I.Split k' v' s' r
 
 -- a key whose path ends at the given key's leaf, diverging from it just
 -- beneath: the given key, with the bit beneath its leaf flipped
-near :: Key -> Tree -> Key
+near :: Key -> I.Tree -> Key
 near (I.Key bs) = flip_at . go 0 where
   go !d t = case t of
     I.Node l _ r -> go (d + 1) (if kbit d then r else l)
