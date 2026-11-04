@@ -24,6 +24,8 @@ bench_insert :: Fixtures -> Benchmark
 bench_insert ~Fixtures {..} = bgroup "insert" [
     bench "empty tree" $ nf (insert f_out "v" 1) empty
   , bench "1024 leaves, fresh key" $ nf (insert f_out "v" 1) f_tree
+  , bench "1024 leaves, fresh key in a leaf's slot" $
+      nf (insert f_near "v" 1) f_tree
   , bench "1024 leaves, replace" $ nf (insert f_key "v" 1) f_tree
   ]
 
@@ -43,6 +45,8 @@ bench_prove :: Fixtures -> Benchmark
 bench_prove ~Fixtures {..} = bgroup "prove" [
     bench "1024 leaves, inclusion" $ nf (prove f_key) f_tree
   , bench "1024 leaves, exclusion" $ nf (prove f_out) f_tree
+  , bench "1024 leaves, exclusion in a leaf's slot" $
+      nf (prove f_near) f_tree
   ]
 
 bench_verify :: Fixtures -> Benchmark
