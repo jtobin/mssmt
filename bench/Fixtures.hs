@@ -16,6 +16,7 @@ import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as B8
 import Data.MSSMT
 import qualified Data.MSSMT.Internal as I
+import Data.Void (Void)
 import Data.Word (Word64)
 
 -- all fields are strict, so WHNF is NF
@@ -63,17 +64,17 @@ fixtures = Fixtures t (root t) k v s (prove k t) o (prove o t) n where
   raw = case foldM ins I.empty (leaves 1024) of
     Just r -> r
     Nothing -> error "bang"
-  ins r (k', v', s') = I.insert_with I.Split k' v' s' r
+  ins r (k', v', s') = I.complete (I.insert_with I.Split k' v' s' r)
 
 -- a key whose path ends at the given key's leaf, diverging from it just
 -- beneath: the given key, with the bit beneath its leaf flipped
-near :: Key -> I.Tree -> Key
+near :: Key -> I.Tree Void -> Key
 near (I.Key bs) = flip_at . go 0 where
+  go :: Int -> I.Tree Void -> Int
   go !d t = case t of
     I.Node l _ r -> go (d + 1) (if kbit d then r else l)
     I.Leaf {} -> d
     I.Empty -> d
-    I.Stub {} -> d
   kbit d = testBit (BS.index bs (d `quot` 8)) (d `rem` 8)
   flip_at d = case BS.splitAt (d `quot` 8) bs of
     (a, b) | Just (w, c) <- BS.uncons b

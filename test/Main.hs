@@ -13,6 +13,7 @@ import Data.MSSMT
 import qualified Data.MSSMT.Aggregate as Agg
 import qualified Data.MSSMT.Hash as H
 import qualified Data.MSSMT.Internal as I
+import Data.Void (Void)
 import Data.Word (Word32, Word64)
 import Prelude hiding (lookup)
 import Test.Tasty
@@ -30,8 +31,10 @@ main = do
     , properties "split" split_ops
     , properties "aggregate" aggregate_ops
     , split_proofs
-    , partial "split" I.Split I.prove_split I.expand
-    , partial "aggregate" I.Aggregate I.prove_aggregate I.expand_deleting
+    , partial "split" I.Split I.prove_split
+        (\k t -> I.complete (I.prove_split k t))
+    , partial "aggregate" I.Aggregate I.prove_aggregate
+        (\k t -> I.complete (I.prove_aggregate k t))
     , structure
     , testGroup "taproot-assets vectors" (zipWith V.execute files vs)
     ]
@@ -265,9 +268,9 @@ kbit (I.Key bs) d = testBit (BS.index bs (d `quot` 8)) (d `rem` 8)
 
 -- every branch holds two or more leaves, and every leaf's key follows
 -- its path
-compact :: I.Tree -> Bool
+compact :: I.Tree Void -> Bool
 compact = isJust . go 0 [] where
-  go :: Int -> [Bool] -> I.Tree -> Maybe Int
+  go :: Int -> [Bool] -> I.Tree Void -> Maybe Int
   go _ _ I.Empty = Just 0
   go d path (I.Leaf _ _ k _)
     | reverse path == fmap (kbit k) [0 .. d - 1] = Just 1
@@ -276,46 +279,51 @@ compact = isJust . go 0 [] where
     a <- go (d + 1) (False : path) l
     b <- go (d + 1) (True : path) r
     if a + b >= 2 then Just (a + b) else Nothing
-  go _ _ (I.Stub {}) = Nothing
 
 -- whether a key's path ends at another key's leaf
-at_leaf :: Key -> I.Tree -> Bool
+at_leaf :: Key -> I.Tree Void -> Bool
 at_leaf k = go 0 where
+  go :: Int -> I.Tree Void -> Bool
   go d t = case t of
     I.Empty -> False
     I.Leaf _ _ k' _ -> k' /= k
     I.Node l _ r -> go (d + 1) (if kbit k d then r else l)
-    I.Stub {} -> False
 
 -- the internal tree underlying a split tree
-build_raw :: [E] -> Maybe I.Tree
+build_raw :: [E] -> Maybe (I.Tree Void)
 build_raw = build_with I.Split
 
-build_with :: I.Scheme -> [E] -> Maybe I.Tree
-build_with sc = foldM (\t (E k v s) -> I.insert_with sc k v s t) I.empty
+build_with :: I.Scheme -> [E] -> Maybe (I.Tree Void)
+build_with sc =
+  foldM (\t (E k v s) -> I.complete (I.insert_with sc k v s t)) I.empty
 
 -- a tree held entirely elsewhere: its root as a stub, and a store of its
 -- nodes by commitment, each with its subtrees as stubs
-held :: I.Tree -> (I.Tree, M.Map (Hash, Word64) I.Tree)
+held
+  :: I.Tree Void
+  -> (I.Tree I.Kind, M.Map (Hash, Word64) (I.Tree I.Kind))
 held t0 = (stub t0, go t0 M.empty) where
+  stub :: I.Tree Void -> I.Tree I.Kind
   stub t = case t of
     I.Empty -> I.Empty
     I.Leaf c _ _ _ -> I.Stub I.Single c
     I.Node _ c _ -> I.Stub I.Branch c
-    I.Stub {} -> t
+  go
+    :: I.Tree Void -> M.Map (Hash, Word64) (I.Tree I.Kind)
+    -> M.Map (Hash, Word64) (I.Tree I.Kind)
   go t m = case t of
     I.Empty -> m
-    I.Leaf c _ _ _ -> M.insert (ckey c) t m
+    I.Leaf c lh k v -> M.insert (ckey c) (I.Leaf c lh k v) m
     I.Node l c r ->
       go l (go r (M.insert (ckey c) (I.Node (stub l) c (stub r)) m))
-    I.Stub {} -> m
 
 ckey :: Commitment -> (Hash, Word64)
 ckey (Commitment h s) = (h, s)
 
 -- load a stub's contents from a store
 from_store
-  :: M.Map (Hash, Word64) I.Tree -> I.Kind -> Commitment -> Maybe I.Tree
+  :: M.Map (Hash, Word64) (I.Tree I.Kind) -> I.Kind -> Commitment
+  -> Maybe (I.Tree I.Kind)
 from_store m _ c = M.lookup (ckey c) m
 
 with_tree :: Ops t p -> [E] -> (t -> Q.Property) -> Q.Property
@@ -440,43 +448,55 @@ split_proofs = testGroup "split proofs" [
   ]
 
 -- operations on a tree held entirely elsewhere, loaded along the paths
--- they touch, agree with those on the tree itself
+-- they touch, agree with those on the tree itself; and report what they
+-- need, where they find it held elsewhere
 partial
   :: (Eq p, Show p)
   => String
   -> I.Scheme
-  -> (Key -> I.Tree -> p)
-  -> (  (I.Kind -> Commitment -> Maybe I.Tree)
-     -> Key -> I.Tree -> Maybe I.Tree)
+  -> (Key -> I.Tree I.Kind -> Either (I.Missing I.Kind) p)
+  -> (Key -> I.Tree Void -> p)
   -> TestTree
-partial name sc pf deleting = testGroup ("partial trees (" <> name <> ")") [
+partial name sc pf pf' = testGroup ("partial trees (" <> name <> ")") [
     Q.testProperty "lookup" $ \x@(Es _ es) -> Q.forAll (pick x) $ \k ->
       with es $ \t (h, m) ->
         fmap (I.lookup k) (I.expand (from_store m) k h)
-          Q.=== Just (I.lookup k t)
+          Q.=== Just (Right (I.complete (I.lookup k t)))
 
   , Q.testProperty "prove" $ \x@(Es _ es) -> Q.forAll (pick x) $ \k ->
       with es $ \t (h, m) ->
-        fmap (pf k) (I.expand (from_store m) k h) Q.=== Just (pf k t)
+        fmap (pf k) (I.expand (from_store m) k h) Q.=== Just (Right (pf' k t))
 
   , Q.testProperty "insert" $ \x@(Es _ es) -> Q.forAll (pick x) $ \k ->
       with es $ \t (h, m) ->
-        let ins = I.insert_with sc k "v" 1
-        in  fmap root_of (I.expand (from_store m) k h >>= ins)
-              Q.=== fmap root_of (ins t)
+        let ins u = I.insert_with sc k "v" 1 u
+        in  fmap (fmap (fmap root_of) . ins) (I.expand (from_store m) k h)
+              Q.=== Just (Right (fmap root_of (I.complete (ins t))))
 
   , Q.testProperty "delete" $ \x@(Es _ es) -> Q.forAll (pick x) $ \k ->
       with es $ \t (h, m) ->
-        let del = I.delete_with sc k
-        in  fmap (root_of . del) (deleting (from_store m) k h)
-              Q.=== Just (root_of (del t))
+        let del u = I.delete_with sc k u
+        in  fmap (fmap root_of . del) (I.expand (from_store m) k h)
+              Q.=== Just (Right (root_of (I.complete (del t))))
 
   , Q.testProperty "insert_many" $ \x@(Es _ es) ->
       Q.forAll (gen_batch small x) $ \b ->
         with es $ \t (h, m) ->
-          let ins = I.insert_many_with sc b
-              loaded = foldM (\u (k, _, _) -> deleting (from_store m) k u) h b
-          in  fmap root_of (loaded >>= ins) Q.=== fmap root_of (ins t)
+          let ins u = I.insert_many_with sc b u
+              loaded = foldM (\u (k, _, _) -> I.expand (from_store m) k u) h b
+          in  fmap (fmap (fmap root_of) . ins) loaded
+                Q.=== Just (Right (fmap root_of (I.complete (ins t))))
+
+  , Q.testProperty "unloaded paths report what they need" $
+      \x@(Es _ es) -> Q.forAll (pick x) $ \k ->
+        with es $ \_ (h, _) -> case h of
+          I.Stub p c ->
+            let needed = Left (I.Missing p c)
+            in      I.lookup k h Q.=== needed
+              Q..&&. fmap (const ()) (pf k h) Q.=== needed
+              Q..&&. fmap (const ()) (I.insert_with sc k "v" 1 h) Q.=== needed
+              Q..&&. fmap (const ()) (I.delete_with sc k h) Q.=== needed
+          _ -> Q.property True
   ]
   where
     root_of = I.root_with sc
@@ -492,5 +512,6 @@ structure = testGroup "structure" [
         case build_raw es of
           Nothing -> Q.counterexample "overflow" False
           Just t ->
-            compact t Q..&&. compact (foldr (I.delete_with I.Split) t ks)
+            let del k u = I.complete (I.delete_with I.Split k u)
+            in  compact t Q..&&. compact (foldr del t ks)
   ]

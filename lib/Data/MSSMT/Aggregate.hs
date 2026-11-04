@@ -50,12 +50,13 @@ import Data.MSSMT.Internal (
   , serialize_hash
   )
 import qualified Data.MSSMT.Internal as I
+import Data.Void (Void)
 import Data.Word (Word64)
 import Prelude hiding (lookup)
 
 -- | A merkle-sum sparse merkle tree whose branches commit to their
 --   children's hashes and the sum of their sums.
-newtype Tree = Tree I.Tree
+newtype Tree = Tree (I.Tree Void)
   deriving (Eq, Show)
 
 -- | The empty tree.
@@ -66,7 +67,7 @@ empty = Tree I.empty
 --
 --   Returns 'Nothing' if the tree's sum would overflow.
 insert :: Key -> BS.ByteString -> Word64 -> Tree -> Maybe Tree
-insert k v s (Tree t) = coerce (I.insert_with Aggregate k v s t)
+insert k v s (Tree t) = coerce (I.complete (I.insert_with Aggregate k v s t))
 
 -- | Insert many values and sums, as if one at a time, but rehashing
 --   each changed node once.
@@ -75,15 +76,16 @@ insert k v s (Tree t) = coerce (I.insert_with Aggregate k v s t)
 --   an empty value with zero sum deletes whatever is at its key.
 --   Returns 'Nothing' if the resulting tree's sum would overflow.
 insert_many :: [(Key, BS.ByteString, Word64)] -> Tree -> Maybe Tree
-insert_many kvs (Tree t) = coerce (I.insert_many_with Aggregate kvs t)
+insert_many kvs (Tree t) =
+  coerce (I.complete (I.insert_many_with Aggregate kvs t))
 
 -- | Delete the leaf at a key.
 delete :: Key -> Tree -> Tree
-delete k (Tree t) = Tree (I.delete_with Aggregate k t)
+delete k (Tree t) = Tree (I.complete (I.delete_with Aggregate k t))
 
 -- | Look up the value and sum at a key.
 lookup :: Key -> Tree -> Maybe (BS.ByteString, Word64)
-lookup k (Tree t) = I.lookup k t
+lookup k (Tree t) = I.complete (I.lookup k t)
 
 -- | The tree's root commitment.
 root :: Tree -> Commitment
@@ -98,7 +100,7 @@ newtype Proof = Proof [Commitment]
 --
 --   If no leaf exists at the key, this proves its exclusion.
 prove :: Key -> Tree -> Proof
-prove k (Tree t) = Proof (I.prove_aggregate k t)
+prove k (Tree t) = Proof (I.complete (I.prove_aggregate k t))
 
 -- | Verify that a value and sum sit at a key, under a root.
 --
