@@ -37,6 +37,9 @@ module Data.MSSMT.Internal (
 
   -- * Tree
   , Tree(..)
+  , Kind(..)
+  , expand
+  , expand_deleting
   , empty
   , insert_with
   , insert_many_with
@@ -89,6 +92,13 @@ data Tree =
     -- its height, the leaf's hash, and the leaf's key and value
   | Leaf {-# UNPACK #-} !Commitment {-# UNPACK #-} !Hash !Key !BS.ByteString
   | Node !Tree {-# UNPACK #-} !Commitment !Tree
+    -- a subtree held elsewhere, as in a store: what it holds, and its
+    -- commitment
+  | Stub !Kind {-# UNPACK #-} !Commitment
+  deriving (Eq, Show)
+
+-- | What a subtree holds: a single leaf, or a branch over two or more.
+data Kind = Single | Branch
   deriving (Eq, Show)
 
 -- structure ------------------------------------------------------------------
@@ -120,6 +130,7 @@ commit :: Scheme -> Int -> Tree -> Commitment
 commit sc d Empty = Commitment (empty_hash sc d) 0
 commit _ _ (Leaf c _ _ _) = c
 commit _ _ (Node _ c _) = c
+commit _ _ (Stub _ c) = c
 {-# INLINE commit #-}
 
 -- sum of a subtree
@@ -127,6 +138,7 @@ total :: Tree -> Word64
 total Empty = 0
 total (Leaf (Commitment _ s) _ _ _) = s
 total (Node _ (Commitment _ s) _) = s
+total (Stub _ (Commitment _ s)) = s
 {-# INLINE total #-}
 
 -- path bit at the given depth; LSB-first within each byte
@@ -160,7 +172,12 @@ with_leaf k t0 none some = go 0 t0 where
       | k' == k   -> some s v
       | otherwise -> none
     Node l _ r -> go (d + 1) (if bit k d then r else l)
+    Stub {} -> error unloaded
 {-# INLINE with_leaf #-}
+
+-- operations at a key require its path to be loaded
+unloaded :: String
+unloaded = "mssmt: unloaded subtree on an operation's path"
 
 -- the first depth, at or below the given one, at which two keys' paths
 -- diverge; callers ensure the keys are distinct, and agree above it
@@ -205,6 +222,12 @@ node#
   :: Scheme -> Buffer -> Buffer -> Int -> Tree -> Tree
   -> State# Exts.RealWorld -> (# State# Exts.RealWorld, Tree #)
 node# _ _ _ _ Empty Empty s0 = (# s0, Empty #)
+-- a split leaf's commitment is the same at any height, so a lone leaf
+-- held elsewhere moves up as it is; an aggregate one must be loaded
+node# Split _ _ _ Empty t@(Stub Single _) s0 = (# s0, t #)
+node# Split _ _ _ t@(Stub Single _) Empty s0 = (# s0, t #)
+node# Aggregate _ _ _ Empty (Stub Single _) _ = error unloaded
+node# Aggregate _ _ _ (Stub Single _) Empty _ = error unloaded
 node# sc st bk d Empty (Leaf c lh k v) s0 = lift# sc st bk d c lh k v s0
 node# sc st bk d (Leaf c lh k v) Empty s0 = lift# sc st bk d c lh k v s0
 node# sc st bk d l r s0 =
@@ -261,6 +284,7 @@ insert_leaf sc k v s t0 = with_scratch $ \st bk s00 ->
               (# s1, r' #) -> node# sc st bk d l r' s1
           | otherwise -> case go (d + 1) l s0 of
               (# s1, l' #) -> node# sc st bk d l' r s1
+        Stub {} -> error unloaded
   in  go 0 t0 s01 }
 
 -- a leaf in a subtree being rebuilt in a batch: one being put, one
@@ -293,6 +317,7 @@ batch sc items0 t0 = with_scratch $ \st bk ->
                 (# s1, l' #) ->
                   case if null rs then (# s1, r #) else go (d + 1) r rs s1 of
                     (# s2, r' #) -> node# sc st bk d l' r' s2
+        Stub {} -> error unloaded
 
       -- the subtree at a depth holding exactly the given items' leaves
       build !d items s0 = case filter live items of
@@ -377,11 +402,52 @@ delete_with sc k t0 = with_leaf k t0 t0 $ \_ _ -> with_scratch $ \st bk ->
                 (# s1, r' #) -> node# sc st bk d l r' s1
             | otherwise -> case go (d + 1) l s0 of
                 (# s1, l' #) -> node# sc st bk d l' r s1
+          Stub {} -> error unloaded
     in  go 0 t0
 
 -- | Look up the value and sum at a key.
 lookup :: Key -> Tree -> Maybe (BS.ByteString, Word64)
 lookup k t = with_leaf k t Nothing (\s v -> Just (v, s))
+
+-- | Load the subtrees held elsewhere along a key's path, down to the
+--   key's slot, via a loader given each one's kind and commitment, which
+--   returns its contents with its own subtrees held elsewhere.
+--
+--   Operations at a key require its path to be loaded.
+expand
+  :: Monad m => (Kind -> Commitment -> m Tree) -> Key -> Tree -> m Tree
+expand = expand_with False
+
+-- | 'expand', loading too each single leaf held elsewhere beside the
+--   key's path.
+--
+--   Deleting at a key in an aggregate tree requires these to be loaded,
+--   since a deletion can move them.
+expand_deleting
+  :: Monad m => (Kind -> Commitment -> m Tree) -> Key -> Tree -> m Tree
+expand_deleting = expand_with True
+
+expand_with
+  :: Monad m
+  => Bool -> (Kind -> Commitment -> m Tree) -> Key -> Tree -> m Tree
+expand_with singles load k = go 0 where
+  go !d t = case t of
+    Stub kd c -> load kd c >>= go d
+    Node l c r
+      | bit k d -> do
+          r' <- go (d + 1) r
+          l' <- beside l
+          pure (Node l' c r')
+      | otherwise -> do
+          l' <- go (d + 1) l
+          r' <- beside r
+          pure (Node l' c r')
+    Empty -> pure t
+    Leaf {} -> pure t
+
+  beside t = case t of
+    Stub Single c | singles -> load Single c
+    _ -> pure t
 
 -- | The tree's root commitment under a scheme.
 root_with :: Scheme -> Tree -> Commitment
@@ -426,6 +492,7 @@ prove_split k = go 0 [] where
     Node l _ r
       | bit k d   -> go (d + 1) (commit Split (d + 1) l : acc) r
       | otherwise -> go (d + 1) (commit Split (d + 1) r : acc) l
+    Stub {} -> error unloaded
 
 -- | Verify that a value and sum sit at a key in a split tree, under a
 --   root, given the siblings along the key's path, and the leaf the path
@@ -476,6 +543,7 @@ prove_aggregate k t0 = with_scratch $ \st bk ->
         Node l _ r
           | bit k d   -> go (d + 1) (commit Aggregate (d + 1) l : acc) r s0
           | otherwise -> go (d + 1) (commit Aggregate (d + 1) r : acc) l s0
+        Stub {} -> error unloaded
   in  go 0 [] t0
 
 -- | Verify that a value and sum sit at a key in an aggregate tree, under

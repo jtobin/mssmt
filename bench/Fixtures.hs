@@ -73,6 +73,7 @@ near (I.Key bs) = flip_at . go 0 where
     I.Node l _ r -> go (d + 1) (if kbit d then r else l)
     I.Leaf {} -> d
     I.Empty -> d
+    I.Stub {} -> d
   kbit d = testBit (BS.index bs (d `quot` 8)) (d `rem` 8)
   flip_at d = case BS.splitAt (d `quot` 8) bs of
     (a, b) | Just (w, c) <- BS.uncons b

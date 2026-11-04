@@ -29,6 +29,8 @@ main = do
     , properties "split" split_ops
     , properties "aggregate" aggregate_ops
     , split_proofs
+    , partial "split" I.Split I.prove_split I.expand
+    , partial "aggregate" I.Aggregate I.prove_aggregate I.expand_deleting
     , structure
     , testGroup "taproot-assets vectors" (zipWith V.execute files vs)
     ]
@@ -239,6 +241,7 @@ compact = isJust . go 0 [] where
     a <- go (d + 1) (False : path) l
     b <- go (d + 1) (True : path) r
     if a + b >= 2 then Just (a + b) else Nothing
+  go _ _ (I.Stub {}) = Nothing
 
 -- whether a key's path ends at another key's leaf
 at_leaf :: Key -> I.Tree -> Bool
@@ -247,10 +250,38 @@ at_leaf k = go 0 where
     I.Empty -> False
     I.Leaf _ _ k' _ -> k' /= k
     I.Node l _ r -> go (d + 1) (if kbit k d then r else l)
+    I.Stub {} -> False
 
 -- the internal tree underlying a split tree
 build_raw :: [E] -> Maybe I.Tree
-build_raw = foldM (\t (E k v s) -> I.insert_with I.Split k v s t) I.empty
+build_raw = build_with I.Split
+
+build_with :: I.Scheme -> [E] -> Maybe I.Tree
+build_with sc = foldM (\t (E k v s) -> I.insert_with sc k v s t) I.empty
+
+-- a tree held entirely elsewhere: its root as a stub, and a store of its
+-- nodes by commitment, each with its subtrees as stubs
+held :: I.Tree -> (I.Tree, M.Map (Hash, Word64) I.Tree)
+held t0 = (stub t0, go t0 M.empty) where
+  stub t = case t of
+    I.Empty -> I.Empty
+    I.Leaf c _ _ _ -> I.Stub I.Single c
+    I.Node _ c _ -> I.Stub I.Branch c
+    I.Stub {} -> t
+  go t m = case t of
+    I.Empty -> m
+    I.Leaf c _ _ _ -> M.insert (ckey c) t m
+    I.Node l c r ->
+      go l (go r (M.insert (ckey c) (I.Node (stub l) c (stub r)) m))
+    I.Stub {} -> m
+
+ckey :: Commitment -> (Hash, Word64)
+ckey (Commitment h s) = (h, s)
+
+-- load a stub's contents from a store
+from_store
+  :: M.Map (Hash, Word64) I.Tree -> I.Kind -> Commitment -> Maybe I.Tree
+from_store m _ c = M.lookup (ckey c) m
 
 with_tree :: Ops t p -> [E] -> (t -> Q.Property) -> Q.Property
 with_tree o es f = case build o es of
@@ -372,6 +403,50 @@ split_proofs = testGroup "split proofs" [
                   && not (with (Neighbor k h s))
           Proof Nothing _ -> Q.discard
   ]
+
+-- operations on a tree held entirely elsewhere, loaded along the paths
+-- they touch, agree with those on the tree itself
+partial
+  :: (Eq p, Show p)
+  => String
+  -> I.Scheme
+  -> (Key -> I.Tree -> p)
+  -> (  (I.Kind -> Commitment -> Maybe I.Tree)
+     -> Key -> I.Tree -> Maybe I.Tree)
+  -> TestTree
+partial name sc pf deleting = testGroup ("partial trees (" <> name <> ")") [
+    Q.testProperty "lookup" $ \x@(Es _ es) -> Q.forAll (pick x) $ \k ->
+      with es $ \t (h, m) ->
+        fmap (I.lookup k) (I.expand (from_store m) k h) Q.=== Just (I.lookup k t)
+
+  , Q.testProperty "prove" $ \x@(Es _ es) -> Q.forAll (pick x) $ \k ->
+      with es $ \t (h, m) ->
+        fmap (pf k) (I.expand (from_store m) k h) Q.=== Just (pf k t)
+
+  , Q.testProperty "insert" $ \x@(Es _ es) -> Q.forAll (pick x) $ \k ->
+      with es $ \t (h, m) ->
+        let ins = I.insert_with sc k "v" 1
+        in  fmap root_of (I.expand (from_store m) k h >>= ins)
+              Q.=== fmap root_of (ins t)
+
+  , Q.testProperty "delete" $ \x@(Es _ es) -> Q.forAll (pick x) $ \k ->
+      with es $ \t (h, m) ->
+        let del = I.delete_with sc k
+        in  fmap (root_of . del) (deleting (from_store m) k h)
+              Q.=== Just (root_of (del t))
+
+  , Q.testProperty "insert_many" $ \x@(Es _ es) ->
+      Q.forAll (gen_batch small x) $ \b ->
+        with es $ \t (h, m) ->
+          let ins = I.insert_many_with sc b
+              loaded = foldM (\u (k, _, _) -> deleting (from_store m) k u) h b
+          in  fmap root_of (loaded >>= ins) Q.=== fmap root_of (ins t)
+  ]
+  where
+    root_of = I.root_with sc
+    with es f = case build_with sc es of
+      Nothing -> Q.counterexample "overflow" False
+      Just t -> f t (held t)
 
 -- the shape of the underlying tree, which doesn't depend on the scheme
 structure :: TestTree
