@@ -163,6 +163,7 @@ instance Q.Arbitrary Es where
 data Ops t p = Ops {
     o_empty  :: t
   , o_insert :: Key -> BS.ByteString -> Word64 -> t -> Maybe t
+  , o_insert_many :: [(Key, BS.ByteString, Word64)] -> t -> Maybe t
   , o_delete :: Key -> t -> t
   , o_lookup :: Key -> t -> Maybe (BS.ByteString, Word64)
   , o_root   :: t -> Commitment
@@ -172,12 +173,12 @@ data Ops t p = Ops {
   }
 
 split_ops :: Ops Tree Proof
-split_ops = Ops empty insert delete lookup root prove verify R.root
+split_ops = Ops empty insert insert_many delete lookup root prove verify R.root
 
 aggregate_ops :: Ops Agg.Tree Agg.Proof
 aggregate_ops = Ops
-  Agg.empty Agg.insert Agg.delete Agg.lookup Agg.root Agg.prove Agg.verify
-  R.root_aggregate
+  Agg.empty Agg.insert Agg.insert_many Agg.delete Agg.lookup Agg.root
+  Agg.prove Agg.verify R.root_aggregate
 
 build :: Ops t p -> [E] -> Maybe t
 build Ops {..} = foldM (\t (E k v s) -> o_insert k v s t) o_empty
@@ -191,6 +192,20 @@ pick :: Es -> Q.Gen Key
 pick (Es pre es) = Q.oneof (gen_key pre : [Q.elements ks | not (null ks)])
   where
     ks = [k | E k _ _ <- es]
+
+-- a batch of puts and deletions, at keys from the leaves or fresh ones
+-- under their prefix, with sums from the given generator
+gen_batch :: Q.Gen Word64 -> Es -> Q.Gen [(Key, BS.ByteString, Word64)]
+gen_batch sums x = Q.listOf $ do
+  k <- pick x
+  Q.frequency [
+      (3, (,,) k <$> fmap BS.pack (Q.listOf1 Q.arbitrary) <*> sums)
+    , (1, pure (k, mempty, 0))
+    ]
+
+-- a sum small enough that batches of them don't overflow
+small :: Q.Gen Word64
+small = fromIntegral <$> (Q.arbitrary :: Q.Gen Word32)
 
 -- a sum, often near maxBound
 big :: Q.Gen Word64
@@ -296,6 +311,23 @@ properties name o@Ops {..} = testGroup ("properties (" <> name <> ")") [
                 && not (o_verify k v (s + 1) (o_prove k t) r)
                 && not (o_verify k mempty 0 (o_prove k t) r))
               (M.toList (model es))
+
+  , Q.testProperty "insert_many agrees with successive inserts" $
+      \x@(Es _ es) -> Q.forAll (gen_batch small x) $ \b ->
+        with_tree o es $ \t ->
+          o_insert_many b t
+            Q.=== foldM (\u (k, v, s) -> o_insert k v s u) t b
+
+  , Q.testProperty "insert_many fails iff the root sum would overflow" $
+      \x@(Es _ es) -> Q.forAll (gen_batch (Q.oneof [small, big]) x) $ \b ->
+        with_tree o es $ \t ->
+          let apply m (k, v, s)
+                | BS.null v && s == 0 = M.delete k m
+                | otherwise = M.insert k (v, s) m
+              final = foldl apply (model es) b
+              fits = sum (fmap (toInteger . snd) final)
+                  <= toInteger (maxBound :: Word64)
+          in  Q.classify fits "fits" $ isJust (o_insert_many b t) Q.=== fits
 
   , Q.testProperty "insert fails iff the root sum would overflow" $
       \x@(Es _ es) -> Q.forAll (pick x) $ \k -> Q.forAll big $ \s ->

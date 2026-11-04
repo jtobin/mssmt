@@ -3,6 +3,7 @@
 
 module Main where
 
+import Control.Monad (foldM)
 import Criterion.Main
 import Data.MSSMT
 import Fixtures
@@ -17,6 +18,7 @@ main = defaultMain [
       , bench_prove f
       , bench_verify f
       , bench_build
+      , bench_insert_many f
       ]
   ]
 
@@ -56,5 +58,17 @@ bench_verify ~Fixtures {..} = bgroup "verify" [
   ]
 
 bench_build :: Benchmark
-bench_build = env (pure (leaves 64)) $ \ls ->
-  bench "build (64 leaves)" $ nf build ls
+bench_build = env (pure (leaves 64)) $ \ls -> bgroup "build (64 leaves)" [
+    bench "one at a time" $ nf build ls
+  , bench "batched" $ nf (insert_many ls) empty
+  ]
+
+bench_insert_many :: Fixtures -> Benchmark
+bench_insert_many ~Fixtures {..} =
+  env (pure (drop 1024 (leaves 1088))) $ \ls ->
+    bgroup "insert 64 leaves into 1024" [
+      bench "one at a time" $ nf (\t -> foldM ins t ls) f_tree
+    , bench "batched" $ nf (insert_many ls) f_tree
+    ]
+  where
+    ins t (k, v, s) = insert k v s t

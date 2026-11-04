@@ -39,6 +39,7 @@ module Data.MSSMT.Internal (
   , Tree(..)
   , empty
   , insert_with
+  , insert_many_with
   , delete_with
   , lookup
   , root_with
@@ -55,7 +56,9 @@ import Data.Bits (testBit)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Unsafe as BU
 import Data.MSSMT.Hash
+import Data.List (partition, sortBy)
 import qualified Data.Primitive.PrimArray as PA
+import Data.Ord (comparing)
 import Data.Word (Word64)
 import qualified GHC.Exts as Exts
 import GHC.Exts (State#)
@@ -260,6 +263,53 @@ insert_leaf sc k v s t0 = with_scratch $ \st bk s00 ->
               (# s1, l' #) -> node# sc st bk d l' r s1
   in  go 0 t0 s01 }
 
+-- a leaf in a subtree being rebuilt in a batch: one being put, one
+-- being deleted, or an existing one, kept with its hash
+data Item =
+    Put !Key !BS.ByteString {-# UNPACK #-} !Word64
+  | Del !Key
+  | Kept !Key {-# UNPACK #-} !Hash {-# UNPACK #-} !Word64 !BS.ByteString
+
+item_key :: Item -> Key
+item_key (Put k _ _) = k
+item_key (Del k) = k
+item_key (Kept k _ _ _) = k
+
+-- apply a batch of puts and deletions, at distinct keys, rehashing each
+-- changed node once over one pair of state and block arrays. callers
+-- rule out sum overflow
+batch :: Scheme -> [Item] -> Tree -> Tree
+batch sc items0 t0 = with_scratch $ \st bk ->
+  let -- the subtree at a depth holding the given items, which agree on
+      -- their paths above it
+      go !d t items s0 = case t of
+        Empty -> build d items s0
+        Leaf (Commitment _ s') lh' k' v'
+          | any ((== k') . item_key) items -> build d items s0
+          | otherwise -> build d (Kept k' lh' s' v' : items) s0
+        Node l _ r ->
+          let (ls, rs) = partition (\i -> not (bit (item_key i) d)) items
+          in  case if null ls then (# s0, l #) else go (d + 1) l ls s0 of
+                (# s1, l' #) ->
+                  case if null rs then (# s1, r #) else go (d + 1) r rs s1 of
+                    (# s2, r' #) -> node# sc st bk d l' r' s2
+
+      -- the subtree at a depth holding exactly the given items' leaves
+      build !d items s0 = case filter live items of
+        [] -> (# s0, Empty #)
+        [Put k v s] -> case hash_leaf# sc st bk k v s s0 of
+          (# s1, lh #) -> leaf# sc st bk d k lh s v s1
+        [Kept k lh s v] -> leaf# sc st bk d k lh s v s0
+        is ->
+          let (ls, rs) = partition (\i -> not (bit (item_key i) d)) is
+          in  case build (d + 1) ls s0 of
+                (# s1, l #) -> case build (d + 1) rs s1 of
+                  (# s2, r #) -> node# sc st bk d l r s2
+
+      live (Del _) = False
+      live _ = True
+  in  go 0 t0 items0
+
 -- tree -----------------------------------------------------------------------
 
 -- | The empty tree.
@@ -279,6 +329,41 @@ insert_with sc k v s t
     | otherwise = Just (insert_leaf sc k v s t)
   where
     rest = total t - with_leaf k t 0 const
+
+-- | Insert many values and sums under a scheme, as if one at a time,
+--   but rehashing each changed node once.
+--
+--   Where a key appears more than once, its last appearance wins, and
+--   an empty value with zero sum deletes whatever is at its key.
+--   Returns 'Nothing' if the resulting tree's sum would overflow.
+insert_many_with
+  :: Scheme -> [(Key, BS.ByteString, Word64)] -> Tree -> Maybe Tree
+insert_many_with sc kvs t
+    | null items = Just t
+    | after > toInteger (maxBound :: Word64) = Nothing
+    | otherwise = Just (batch sc items t)
+  where
+    -- the last item at each key
+    items = last_each (sortBy (comparing (\(k, _, _) -> k)) kvs)
+    last_each ((k, v, s) : rest@((k', _, _) : _))
+      | k == k' = last_each rest
+      | otherwise = item k v s : last_each rest
+    last_each [(k, v, s)] = [item k v s]
+    last_each [] = []
+
+    item k v s
+      | BS.null v && s == 0 = Del k
+      | otherwise = Put k v s
+
+    -- the resulting tree's sum
+    after = toInteger (total t) + sum (fmap change items)
+    change i =
+      let k = item_key i
+          was = toInteger (with_leaf k t 0 const)
+      in  case i of
+            Put _ _ s -> toInteger s - was
+            Del _ -> negate was
+            Kept {} -> 0
 
 -- | Delete the leaf at a key under a scheme.
 delete_with :: Scheme -> Key -> Tree -> Tree

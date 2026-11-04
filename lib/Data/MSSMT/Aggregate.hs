@@ -32,6 +32,7 @@ module Data.MSSMT.Aggregate (
   , Tree
   , empty
   , insert
+  , insert_many
   , delete
   , lookup
   , root
@@ -66,6 +67,15 @@ empty = Tree I.empty
 --   Returns 'Nothing' if the tree's sum would overflow.
 insert :: Key -> BS.ByteString -> Word64 -> Tree -> Maybe Tree
 insert k v s (Tree t) = coerce (I.insert_with Aggregate k v s t)
+
+-- | Insert many values and sums, as if one at a time, but rehashing
+--   each changed node once.
+--
+--   Where a key appears more than once, its last appearance wins, and
+--   an empty value with zero sum deletes whatever is at its key.
+--   Returns 'Nothing' if the resulting tree's sum would overflow.
+insert_many :: [(Key, BS.ByteString, Word64)] -> Tree -> Maybe Tree
+insert_many kvs (Tree t) = coerce (I.insert_many_with Aggregate kvs t)
 
 -- | Delete the leaf at a key.
 delete :: Key -> Tree -> Tree
