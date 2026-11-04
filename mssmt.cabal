@@ -1,7 +1,7 @@
 cabal-version:      3.0
 name:               mssmt
 version:            0.1.0
-synopsis:           A merkle-sum sparse merkle tree
+synopsis:           A high-performance in-memory merkle-sum sparse merkle tree
 license:            MIT
 license-file:       LICENSE
 author:             Jared Tobin
@@ -15,8 +15,10 @@ extra-source-files:
   , etc/mssmt_tree_proofs.json
   , etc/mssmt_tree_replacement.json
 description:
-  A merkle-sum sparse merkle tree (MS-SMT), after the construction used
-  by Taproot Assets.
+  A high-performance, in-memory merkle-sum sparse merkle tree (MS-SMT),
+  whose branches commit to their children either individually
+  ("Data.MSSMT.Split"), or in aggregate, as in Taproot Assets
+  ("Data.MSSMT.Aggregate").
 
 flag llvm
   description: Use GHC's LLVM backend.

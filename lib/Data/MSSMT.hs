@@ -6,7 +6,7 @@
 -- License: MIT
 -- Maintainer: Jared Tobin <jared@jtobin.io>
 --
--- Merkle-sum sparse merkle trees (MS-SMTs).
+-- High-performance, in-memory merkle-sum sparse merkle trees (MS-SMTs).
 --
 -- An MS-SMT has 2^256 leaves, addressed by 256-bit keys. Each leaf
 -- holds a value and a sum, and each branch commits to its children
