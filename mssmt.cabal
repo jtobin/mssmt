@@ -25,6 +25,7 @@ library
       -Wall
   exposed-modules:
       Data.MSSMT
+    , Data.MSSMT.Hash
     , Data.MSSMT.Internal
   build-depends:
       base >= 4.11 && < 5
