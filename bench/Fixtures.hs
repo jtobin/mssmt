@@ -19,7 +19,7 @@ import Data.Word (Word64)
 instance NFData Key where
   rnf = rwhnf
 
-instance NFData Pair where
+instance NFData Commitment where
   rnf = rwhnf
 
 instance NFData Tree where
@@ -32,7 +32,7 @@ instance NFData Proof where
 --   and their proofs.
 data Fixtures = Fixtures {
     f_tree   :: !Tree
-  , f_root   :: !Pair
+  , f_root   :: !Commitment
   , f_key    :: !Key
   , f_value  :: !BS.ByteString
   , f_sum    :: !Word64

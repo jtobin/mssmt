@@ -28,7 +28,7 @@ import Test.Tasty.HUnit
 data Leaf = Leaf !Key !BS.ByteString !Word64
 
 data Valid = Valid {
-    v_root     :: !Pair
+    v_root     :: !Commitment
   , v_inserted :: ![Key]
   , v_deleted  :: ![Key]
   , v_replaced :: ![Leaf]
@@ -121,7 +121,7 @@ instance A.FromJSON Valid where
   parseJSON = A.withObject "Valid" $ \o -> do
     h <- o .: "root_hash" >>= parse_hex >>= parse_digest
     s <- o .: "root_sum" >>= parse_sum
-    Valid (Pair h s)
+    Valid (Commitment h s)
       <$> (list o "inserted_leaves" >>= traverse parse_key)
       <*> (list o "deleted_leaves" >>= traverse parse_key)
       <*> list o "replaced_leaves"
@@ -183,7 +183,7 @@ decompress bs0 = do
       let Proof es = prove k empty
       pure es
 
-    siblings :: Int -> BS.ByteString -> Maybe ([Pair], BS.ByteString)
+    siblings :: Int -> BS.ByteString -> Maybe ([Commitment], BS.ByteString)
     siblings 0 bs = Just ([], bs)
     siblings n bs
       | BS.length bs < 40 = Nothing
@@ -192,7 +192,7 @@ decompress bs0 = do
               (s, rest1) = BS.splitAt 8 rest0
           d <- parse_hash h
           (ps, rest) <- siblings (n - 1) rest1
-          pure (Pair d (be s) : ps, rest)
+          pure (Commitment d (be s) : ps, rest)
 
     fill (b:bs) ns (e:es)
       | b = (e :) <$> fill bs ns es

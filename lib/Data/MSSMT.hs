@@ -25,7 +25,7 @@ module Data.MSSMT (
   , Hash
   , parse_hash
   , serialize_hash
-  , Pair(..)
+  , Commitment(..)
 
   -- * Tree
   , Tree
@@ -90,7 +90,7 @@ serialize_hash (Hash a b c d) = BI.unsafeCreate 32 $ \p -> do
   poke_be64 p 24 d
 
 -- | A node's commitment: its hash, and its sum.
-data Pair = Pair {-# UNPACK #-} !Hash {-# UNPACK #-} !Word64
+data Commitment = Commitment {-# UNPACK #-} !Hash {-# UNPACK #-} !Word64
   deriving (Eq, Show)
 
 -- | A merkle-sum sparse merkle tree.
@@ -99,8 +99,8 @@ data Pair = Pair {-# UNPACK #-} !Hash {-# UNPACK #-} !Word64
 --   'Empty', so a tree holding n leaves has at most 256 * n branches.
 data Tree =
     Empty
-  | Leaf {-# UNPACK #-} !Pair !BS.ByteString
-  | Node !Tree {-# UNPACK #-} !Pair !Tree
+  | Leaf {-# UNPACK #-} !Commitment !BS.ByteString
+  | Node !Tree {-# UNPACK #-} !Commitment !Tree
   deriving (Eq, Show)
 
 -- bytes ----------------------------------------------------------------------
@@ -255,20 +255,20 @@ get_hash a s0 =
 -- structure ------------------------------------------------------------------
 
 -- leaf depth
-height :: Int
-height = 256
+_HEIGHT :: Int
+_HEIGHT = 256
 
 -- hashes of empty subtrees, four words per depth
 empties :: PA.PrimArray Word64
-empties = PA.primArrayFromListN (4 * (height + 1))
+empties = PA.primArrayFromListN (4 * (_HEIGHT + 1))
   . concatMap (\(Hash a b c d) -> [a, b, c, d])
-  . reverse . take (height + 1) $
+  . reverse . take (_HEIGHT + 1) $
     iterate (\h -> hash_node h h 0) (hash_leaf mempty 0)
 {-# NOINLINE empties #-}
 
 -- commitment of a subtree at the given depth
-commit :: Int -> Tree -> Pair
-commit d Empty = Pair (Hash (ix 0) (ix 1) (ix 2) (ix 3)) 0 where
+commit :: Int -> Tree -> Commitment
+commit d Empty = Commitment (Hash (ix 0) (ix 1) (ix 2) (ix 3)) 0 where
   ix i = PA.indexPrimArray empties (4 * d + i)
 commit _ (Leaf p _) = p
 commit _ (Node _ p _) = p
@@ -283,16 +283,16 @@ bit (Key k) d = testBit (BU.unsafeIndex k (d `quot` 8)) (d `rem` 8)
 leaf :: BS.ByteString -> Word64 -> Tree
 leaf v s
   | BS.null v && s == 0 = Empty
-  | otherwise = Leaf (Pair (hash_leaf v s) s) v
+  | otherwise = Leaf (Commitment (hash_leaf v s) s) v
 
 -- branch at the given depth; callers rule out sum overflow
 node :: Int -> Tree -> Tree -> Tree
 node _ Empty Empty = Empty
 node d l r =
-  let !(Pair hl sl) = commit (d + 1) l
-      !(Pair hr sr) = commit (d + 1) r
+  let !(Commitment hl sl) = commit (d + 1) l
+      !(Commitment hr sr) = commit (d + 1) r
       !s = sl + sr
-  in  Node l (Pair (hash_node hl hr s) s) r
+  in  Node l (Commitment (hash_node hl hr s) s) r
 {-# INLINE node #-}
 
 -- children of a subtree above leaf depth
@@ -306,7 +306,7 @@ children (Leaf _ _) = (# Empty, Empty #) -- unreachable above leaf depth
 update :: Key -> Tree -> Tree -> Tree
 update k new = go 0 where
   go !d t
-    | d == height = new
+    | d == _HEIGHT = new
     | otherwise = case children t of
         (# l, r #)
           | bit k d   -> node d l (go (d + 1) r)
@@ -326,7 +326,7 @@ insert k v s t
     | s > maxBound - rest = Nothing
     | otherwise = Just (update k (leaf v s) t)
   where
-    Pair _ total = root t
+    Commitment _ total = root t
     rest = total - maybe 0 snd (lookup k t)
 
 -- | Delete the leaf at a key.
@@ -338,18 +338,18 @@ lookup :: Key -> Tree -> Maybe (BS.ByteString, Word64)
 lookup k = go 0 where
   go !d t = case t of
     Empty -> Nothing
-    Leaf (Pair _ s) v -> Just (v, s)
+    Leaf (Commitment _ s) v -> Just (v, s)
     Node l _ r -> go (d + 1) (if bit k d then r else l)
 
 -- | The tree's root commitment.
-root :: Tree -> Pair
+root :: Tree -> Commitment
 root = commit 0
 
 -- proofs ---------------------------------------------------------------------
 
 -- | A merkle proof: the commitments of a leaf's 256 siblings, ordered
 --   from the leaf up to the root.
-newtype Proof = Proof [Pair]
+newtype Proof = Proof [Commitment]
   deriving (Eq, Show)
 
 -- | Produce a proof for the leaf at a key.
@@ -358,7 +358,7 @@ newtype Proof = Proof [Pair]
 prove :: Key -> Tree -> Proof
 prove k = Proof . go 0 [] where
   go !d acc t
-    | d == height = acc
+    | d == _HEIGHT = acc
     | otherwise = case children t of
         (# l, r #)
           | bit k d   -> go (d + 1) (commit (d + 1) l : acc) r
@@ -368,11 +368,11 @@ prove k = Proof . go 0 [] where
 --
 --   An empty value with zero sum verifies the key's exclusion. Proofs
 --   whose branch sums overflow are rejected.
-verify :: Key -> BS.ByteString -> Word64 -> Proof -> Pair -> Bool
-verify k v s (Proof sibs) r = go (height - 1) (hash_leaf v s) s sibs where
+verify :: Key -> BS.ByteString -> Word64 -> Proof -> Commitment -> Bool
+verify k v s (Proof sibs) r = go (_HEIGHT - 1) (hash_leaf v s) s sibs where
   go !d !h !hs ps = case ps of
-    [] -> d == -1 && Pair h hs == r
-    Pair g gs : rest
+    [] -> d == -1 && Commitment h hs == r
+    Commitment g gs : rest
       | d < 0 || gs > maxBound - hs -> False
       | otherwise ->
           let !t = hs + gs

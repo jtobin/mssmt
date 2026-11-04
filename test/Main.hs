@@ -127,7 +127,7 @@ properties = testGroup "properties" [
 
   , Q.testProperty "root sum is the sum of leaf sums" $ \(Es _ es) ->
       with_tree es $ \t ->
-        let Pair _ s = root t
+        let Commitment _ s = root t
         in  toInteger s Q.=== sum (fmap (toInteger . snd) (model es))
 
   , Q.testProperty "trees are independent of insertion history" $
