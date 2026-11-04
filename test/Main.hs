@@ -1,0 +1,168 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+module Main where
+
+import Control.Monad (foldM)
+import qualified Data.Aeson as A
+import qualified Data.ByteString as BS
+import qualified Data.Map.Strict as M
+import Data.Maybe (isJust)
+import Data.MSSMT
+import Data.Word (Word32, Word64)
+import Prelude hiding (lookup)
+import Test.Tasty
+import Test.Tasty.HUnit
+import qualified Test.Tasty.QuickCheck as Q
+import qualified Vectors as V
+
+main :: IO ()
+main = do
+  vs <- traverse load files
+  defaultMain $ testGroup "mssmt" [
+      units
+    , properties
+    , testGroup "taproot-assets vectors" (zipWith V.execute files vs)
+    ]
+  where
+    files = [
+        "mssmt_tree_proofs.json"
+      , "mssmt_tree_deletion.json"
+      , "mssmt_tree_replacement.json"
+      , "mssmt_tree_error_cases.json"
+      ]
+    load :: FilePath -> IO V.Vectors
+    load f = A.eitherDecodeFileStrict' ("etc/" <> f)
+      >>= either (\e -> fail (f <> ": " <> e)) pure
+
+-- units ----------------------------------------------------------------------
+
+units :: TestTree
+units = testGroup "units" [
+    testCase "keys are 32 bytes" $ do
+      assertBool "31" (not (isJust (key (BS.replicate 31 0))))
+      assertBool "32" (isJust (key (BS.replicate 32 0)))
+      assertBool "33" (not (isJust (key (BS.replicate 33 0))))
+  , testCase "an empty value with zero sum is the empty leaf" $
+      case key (BS.replicate 32 0) of
+        Nothing -> assertFailure "key"
+        Just k -> assertEqual mempty (Just empty) (insert k mempty 0 empty)
+  , testCase "proofs have 256 siblings" $
+      case key (BS.replicate 32 0) of
+        Nothing -> assertFailure "key"
+        Just k -> case insert k "a" 1 empty of
+          Nothing -> assertFailure "insert"
+          Just t -> do
+            let Proof ps = prove k t
+            assertEqual "length" 256 (length ps)
+            assertBool "short" $
+              not (verify k "a" 1 (Proof (drop 1 ps)) (root t))
+            assertBool "long" $
+              not (verify k "a" 1 (Proof (ps <> take 1 ps)) (root t))
+  ]
+
+-- properties -----------------------------------------------------------------
+
+-- a key with the given prefix
+gen_key :: BS.ByteString -> Q.Gen Key
+gen_key pre =
+  fmap ((pre <>) . BS.pack) (Q.vector (32 - BS.length pre))
+    `Q.suchThatMap` key
+
+-- a nonempty leaf, with a sum small enough that trees of leaves don't
+-- overflow
+data E = E !Key !BS.ByteString !Word64
+  deriving Show
+
+-- leaves whose keys share a random prefix, so that their paths share
+-- up to 256 levels (and keys may collide)
+data Es = Es !BS.ByteString [E]
+  deriving Show
+
+instance Q.Arbitrary Es where
+  arbitrary = do
+    pre <- BS.pack <$> (Q.chooseInt (0, 32) >>= Q.vector)
+    Es pre <$> Q.listOf (E
+      <$> gen_key pre
+      <*> fmap BS.pack (Q.listOf1 Q.arbitrary)
+      <*> fmap fromIntegral (Q.arbitrary :: Q.Gen Word32))
+  shrink (Es pre es) = Es pre <$> Q.shrinkList (const []) es
+
+build :: [E] -> Maybe Tree
+build = foldM (\t (E k v s) -> insert k v s t) empty
+
+-- later leaves replace earlier ones
+model :: [E] -> M.Map Key (BS.ByteString, Word64)
+model es = M.fromList [(k, (v, s)) | E k v s <- es]
+
+-- a key from the leaves, or a fresh one under their prefix
+pick :: Es -> Q.Gen Key
+pick (Es pre es) = Q.oneof (gen_key pre : [Q.elements ks | not (null ks)])
+  where
+    ks = [k | E k _ _ <- es]
+
+-- a sum, often near maxBound
+big :: Q.Gen Word64
+big = Q.oneof [
+    Q.arbitrary
+  , (maxBound -) . fromIntegral <$> (Q.arbitrary :: Q.Gen Word32)
+  ]
+
+with_tree :: [E] -> (Tree -> Q.Property) -> Q.Property
+with_tree es f = case build es of
+  Nothing -> Q.counterexample "overflow" False
+  Just t -> f t
+
+properties :: TestTree
+properties = testGroup "properties" [
+    Q.testProperty "lookup agrees with a map model" $ \(Es _ es) ->
+      with_tree es $ \t ->
+        Q.property $
+          all (\(k, l) -> lookup k t == Just l) (M.toList (model es))
+
+  , Q.testProperty "root sum is the sum of leaf sums" $ \(Es _ es) ->
+      with_tree es $ \t ->
+        let Pair _ s = root t
+        in  toInteger s Q.=== sum (fmap (toInteger . snd) (model es))
+
+  , Q.testProperty "trees are independent of insertion history" $
+      \(Es _ es) ->
+        build es Q.=== build [E k v s | (k, (v, s)) <- M.toList (model es)]
+
+  , Q.testProperty "delete k . insert k v s == delete k" $ \x@(Es _ es) ->
+      Q.forAll (pick x) $ \k ->
+        with_tree es $ \t ->
+          fmap (delete k) (insert k "v" 1 t) Q.=== Just (delete k t)
+
+  , Q.testProperty "deleting every leaf yields the empty tree" $ \(Es _ es) ->
+      with_tree es $ \t ->
+        foldr delete t (M.keys (model es)) Q.=== empty
+
+  , Q.testProperty "inclusion proofs verify" $ \(Es _ es) ->
+      with_tree es $ \t ->
+        Q.property $ all
+          (\(k, (v, s)) -> verify k v s (prove k t) (root t))
+          (M.toList (model es))
+
+  , Q.testProperty "exclusion proofs verify" $ \x@(Es _ es) ->
+      Q.forAll (pick x) $ \k ->
+        M.notMember k (model es) Q.==>
+          with_tree es $ \t ->
+            Q.property $ verify k mempty 0 (prove k t) (root t)
+
+  , Q.testProperty "proofs reject a wrong value or sum" $ \(Es _ es) ->
+      with_tree es $ \t ->
+        Q.property $ all
+          (\(k, (v, s)) ->
+               not (verify k (v <> "x") s (prove k t) (root t))
+            && not (verify k v (s + 1) (prove k t) (root t))
+            && not (verify k mempty 0 (prove k t) (root t)))
+          (M.toList (model es))
+
+  , Q.testProperty "insert fails iff the root sum would overflow" $
+      \x@(Es _ es) -> Q.forAll (pick x) $ \k -> Q.forAll big $ \s ->
+        with_tree es $ \t ->
+          let m    = model es
+              rest = sum (fmap (toInteger . snd) (M.delete k m))
+              fits = rest + toInteger s <= toInteger (maxBound :: Word64)
+          in  Q.classify fits "fits" $ isJust (insert k "v" s t) Q.=== fits
+  ]
