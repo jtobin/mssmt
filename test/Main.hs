@@ -4,6 +4,7 @@ module Main where
 
 import Control.Monad (foldM)
 import qualified Data.Aeson as A
+import Data.Bits (testBit)
 import qualified Data.ByteString as BS
 import qualified Data.Map.Strict as M
 import Data.Maybe (isJust)
@@ -154,6 +155,32 @@ big = Q.oneof [
 raw :: M.Map Key a -> M.Map BS.ByteString a
 raw = M.mapKeysMonotonic (\(I.Key bs) -> bs)
 
+-- path bit at the given depth; LSB-first within each byte
+kbit :: Key -> Int -> Bool
+kbit (I.Key bs) d = testBit (BS.index bs (d `quot` 8)) (d `rem` 8)
+
+-- every branch holds two or more leaves, and every leaf's key follows
+-- its path
+compact :: Tree -> Bool
+compact = isJust . go 0 [] where
+  go :: Int -> [Bool] -> Tree -> Maybe Int
+  go _ _ I.Empty = Just 0
+  go d path (I.Leaf _ _ k _)
+    | reverse path == fmap (kbit k) [0 .. d - 1] = Just 1
+    | otherwise = Nothing
+  go d path (I.Node l _ r) = do
+    a <- go (d + 1) (False : path) l
+    b <- go (d + 1) (True : path) r
+    if a + b >= 2 then Just (a + b) else Nothing
+
+-- whether a key's path ends at another key's leaf
+at_leaf :: Key -> Tree -> Bool
+at_leaf k = go 0 where
+  go d t = case t of
+    I.Empty -> False
+    I.Leaf _ _ k' _ -> k' /= k
+    I.Node l _ r -> go (d + 1) (if kbit k d then r else l)
+
 with_tree :: [E] -> (Tree -> Q.Property) -> Q.Property
 with_tree es f = case build es of
   Nothing -> Q.counterexample "overflow" False
@@ -184,6 +211,11 @@ properties = testGroup "properties" [
               let Commitment h s = I.root_with I.Aggregate t
               in  (serialize_hash h, s) Q.=== R.root_aggregate (raw (model es))
 
+  , Q.testProperty "trees are compact" $ \(Es _ es) ->
+      Q.forAll (Q.sublistOf (M.keys (model es))) $ \ks ->
+        with_tree es $ \t ->
+          compact t Q..&&. compact (foldr delete t ks)
+
   , Q.testProperty "trees are independent of insertion history" $
       \(Es _ es) ->
         build es Q.=== build [E k v s | (k, (v, s)) <- M.toList (model es)]
@@ -207,7 +239,8 @@ properties = testGroup "properties" [
       Q.forAll (pick x) $ \k ->
         M.notMember k (model es) Q.==>
           with_tree es $ \t ->
-            Q.property $ verify k mempty 0 (prove k t) (root t)
+            Q.classify (at_leaf k t) "ends at another leaf" $
+              verify k mempty 0 (prove k t) (root t)
 
   , Q.testProperty "proofs reject a wrong value or sum" $ \(Es _ es) ->
       with_tree es $ \t ->
