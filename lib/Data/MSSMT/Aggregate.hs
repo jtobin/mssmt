@@ -44,7 +44,7 @@ module Data.MSSMT.Aggregate (
 
 import qualified Data.ByteString as BS
 import Data.MSSMT.Internal (
-    Commitment(..), Hash, Key, Proof(..), Scheme(..), key, parse_hash
+    Commitment(..), Hash, Key, Scheme(..), key, parse_hash
   , serialize_hash
   )
 import qualified Data.MSSMT.Internal as I
@@ -78,15 +78,20 @@ lookup k (Tree t) = I.lookup k t
 root :: Tree -> Commitment
 root (Tree t) = I.root_with Aggregate t
 
+-- | A merkle proof for a key: the commitments of the 256 siblings along
+--   its path, from the leaf up to the root's.
+newtype Proof = Proof [Commitment]
+  deriving (Eq, Show)
+
 -- | Produce a proof for the leaf at a key.
 --
 --   If no leaf exists at the key, this proves its exclusion.
 prove :: Key -> Tree -> Proof
-prove k (Tree t) = I.prove_with Aggregate k t
+prove k (Tree t) = Proof (I.prove_aggregate k t)
 
 -- | Verify that a value and sum sit at a key, under a root.
 --
 --   An empty value with zero sum verifies the key's exclusion. Proofs
 --   whose branch sums overflow are rejected.
 verify :: Key -> BS.ByteString -> Word64 -> Proof -> Commitment -> Bool
-verify = I.verify_with Aggregate
+verify k v s (Proof ps) = I.verify_aggregate k v s ps

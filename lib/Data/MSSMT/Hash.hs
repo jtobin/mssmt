@@ -17,10 +17,13 @@ module Data.MSSMT.Hash (
     Hash(..)
   , parse_hash
   , serialize_hash
+  , unsafe_hash
 
   -- * Leaf and branch hashes
   , native
-  , hash_leaf
+  , hash_value
+  , hash_leaf_split
+  , hash_leaf_aggregate
   , hash_node_split
   , hash_node_split_native
   , hash_node_split_pure
@@ -76,7 +79,7 @@ serialize_hash (Hash a b c d) = BI.unsafeCreate 32 $ \p -> do
 
 -- bytes ----------------------------------------------------------------------
 
--- read a hash from 32 bytes; callers check the length
+-- | Read a hash from 32 bytes. Callers check the length.
 unsafe_hash :: BS.ByteString -> Hash
 unsafe_hash bs = Hash (be64 00) (be64 08) (be64 16) (be64 24) where
   be64 i =
@@ -101,9 +104,21 @@ poke_be64 p i w = do
 
 -- hashing --------------------------------------------------------------------
 
--- | sha256(value || sum).
-hash_leaf :: BS.ByteString -> Word64 -> Hash
-hash_leaf v s = unsafe_hash . SHA256.hash $
+-- | sha256(value).
+hash_value :: BS.ByteString -> Hash
+hash_value = unsafe_hash . SHA256.hash
+
+-- | sha256(key || value hash || sum), a split leaf's hash.
+--
+--   The 72-byte message has the same two-block layout as that of
+--   'hash_node_aggregate'.
+hash_leaf_split :: Hash -> Hash -> Word64 -> Hash
+hash_leaf_split = hash_node_aggregate
+{-# INLINE hash_leaf_split #-}
+
+-- | sha256(value || sum), an aggregate leaf's hash.
+hash_leaf_aggregate :: BS.ByteString -> Word64 -> Hash
+hash_leaf_aggregate v s = unsafe_hash . SHA256.hash $
     BI.unsafeCreate (l + 8) $ \p -> do
       BU.unsafeUseAsCString v $ \q -> copyBytes p (castPtr q) l
       poke_be64 p l s

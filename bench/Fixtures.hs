@@ -28,8 +28,11 @@ instance NFData Commitment where
 instance NFData Tree where
   rnf = rwhnf
 
+instance NFData Neighbor where
+  rnf = rwhnf
+
 instance NFData Proof where
-  rnf (Proof ps) = rnf ps
+  rnf (Proof nb ps) = rnf nb `seq` rnf ps
 
 -- | A tree of 1024 leaves, its root, a leaf in it, a key not in it
 --   whose slot is empty, their proofs, and a key not in it whose slot

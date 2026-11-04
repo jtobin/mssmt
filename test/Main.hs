@@ -28,6 +28,7 @@ main = do
     , hashing
     , properties "split" split_ops
     , properties "aggregate" aggregate_ops
+    , split_proofs
     , structure
     , testGroup "taproot-assets vectors" (zipWith V.execute files vs)
     ]
@@ -60,21 +61,39 @@ units = testGroup "units" [
       case key (BS.replicate 32 0) of
         Nothing -> assertFailure "key"
         Just k -> assertEqual mempty (Just empty) (insert k mempty 0 empty)
-  , testCase "the empty tree is the full tree of empty leaves" $
+  , testCase "empty roots agree with the reference" $ do
       let Commitment h s = root empty
-      in  assertEqual mempty (R.root M.empty) (serialize_hash h, s)
-  , testCase "proofs have 256 siblings" $
+          Commitment g n = Agg.root Agg.empty
+      assertEqual "split" (R.root M.empty) (serialize_hash h, s)
+      assertEqual "aggregate" (R.root_aggregate M.empty) (serialize_hash g, n)
+  , testCase "aggregate proofs have 256 siblings" $
+      case key (BS.replicate 32 0) of
+        Nothing -> assertFailure "key"
+        Just k -> case Agg.insert k "a" 1 Agg.empty of
+          Nothing -> assertFailure "insert"
+          Just t -> do
+            let Agg.Proof ps = Agg.prove k t
+                r = Agg.root t
+            assertEqual "length" 256 (length ps)
+            assertBool "short" $
+              not (Agg.verify k "a" 1 (Agg.Proof (drop 1 ps)) r)
+            assertBool "long" $
+              not (Agg.verify k "a" 1 (Agg.Proof (ps <> take 1 ps)) r)
+  , testCase "split proofs run only as deep as their key's slot" $
       case key (BS.replicate 32 0) of
         Nothing -> assertFailure "key"
         Just k -> case insert k "a" 1 empty of
           Nothing -> assertFailure "insert"
           Just t -> do
-            let Proof ps = prove k t
-            assertEqual "length" 256 (length ps)
-            assertBool "short" $
-              not (verify k "a" 1 (Proof (drop 1 ps)) (root t))
-            assertBool "long" $
-              not (verify k "a" 1 (Proof (ps <> take 1 ps)) (root t))
+            let p@(Proof nb ps) = prove k t
+                r = root t
+                e = root empty
+            assertEqual "siblings" 0 (length ps)
+            assertEqual "neighbor" Nothing nb
+            assertBool "verify" (verify k "a" 1 p r)
+            assertBool "long" $ not (verify k "a" 1 (Proof nb [e]) r)
+            assertBool "too long" $
+              not (verify k "a" 1 (Proof nb (replicate 257 e)) r)
   ]
 
 -- hashing --------------------------------------------------------------------
@@ -86,9 +105,14 @@ gen_hash = fmap BS.pack (Q.vector 32) `Q.suchThatMap` parse_hash
 -- only where hardware SHA-256 is available
 hashing :: TestTree
 hashing = testGroup "hashing" $ [
-      Q.testProperty "hash_leaf ~ reference" $ \v -> Q.forAll big $ \s ->
-        serialize_hash (I.hash_leaf (BS.pack v) s)
-          Q.=== R.hash_leaf (BS.pack v) s
+      Q.testProperty "hash_leaf_split ~ reference" $
+        Q.forAll gen_hash $ \k v -> Q.forAll big $ \s ->
+          serialize_hash (I.hash_leaf_split k (I.hash_value (BS.pack v)) s)
+            Q.=== R.hash_leaf_split (serialize_hash k) (BS.pack v) s
+    , Q.testProperty "hash_leaf_aggregate ~ reference" $
+        \v -> Q.forAll big $ \s ->
+          serialize_hash (I.hash_leaf_aggregate (BS.pack v) s)
+            Q.=== R.hash_leaf_aggregate (BS.pack v) s
     , split "hash_node_split_pure" I.hash_node_split_pure
     , aggregate "hash_node_aggregate_pure" I.hash_node_aggregate_pure
     ]
@@ -136,29 +160,26 @@ instance Q.Arbitrary Es where
   shrink (Es pre es) = Es pre <$> Q.shrinkList (const []) es
 
 -- a tree module's operations, and its reference root
-data Ops t = Ops {
+data Ops t p = Ops {
     o_empty  :: t
   , o_insert :: Key -> BS.ByteString -> Word64 -> t -> Maybe t
   , o_delete :: Key -> t -> t
   , o_lookup :: Key -> t -> Maybe (BS.ByteString, Word64)
   , o_root   :: t -> Commitment
-  , o_prove  :: Key -> t -> Proof
-  , o_verify :: Key -> BS.ByteString -> Word64 -> Proof -> Commitment -> Bool
-  , o_ref    :: Leaves -> (BS.ByteString, Word64)
+  , o_prove  :: Key -> t -> p
+  , o_verify :: Key -> BS.ByteString -> Word64 -> p -> Commitment -> Bool
+  , o_ref    :: R.Leaves -> (BS.ByteString, Word64)
   }
 
--- leaves by raw key
-type Leaves = M.Map BS.ByteString (BS.ByteString, Word64)
-
-split_ops :: Ops Tree
+split_ops :: Ops Tree Proof
 split_ops = Ops empty insert delete lookup root prove verify R.root
 
-aggregate_ops :: Ops Agg.Tree
+aggregate_ops :: Ops Agg.Tree Agg.Proof
 aggregate_ops = Ops
   Agg.empty Agg.insert Agg.delete Agg.lookup Agg.root Agg.prove Agg.verify
   R.root_aggregate
 
-build :: Ops t -> [E] -> Maybe t
+build :: Ops t p -> [E] -> Maybe t
 build Ops {..} = foldM (\t (E k v s) -> o_insert k v s t) o_empty
 
 -- later leaves replace earlier ones
@@ -178,9 +199,13 @@ big = Q.oneof [
   , (maxBound -) . fromIntegral <$> (Q.arbitrary :: Q.Gen Word32)
   ]
 
+-- a key's raw bytes
+raw_key :: Key -> BS.ByteString
+raw_key (I.Key bs) = bs
+
 -- key the model by raw bytes
 raw :: M.Map Key a -> M.Map BS.ByteString a
-raw = M.mapKeysMonotonic (\(I.Key bs) -> bs)
+raw = M.mapKeysMonotonic raw_key
 
 -- path bit at the given depth; LSB-first within each byte
 kbit :: Key -> Int -> Bool
@@ -212,12 +237,12 @@ at_leaf k = go 0 where
 build_raw :: [E] -> Maybe I.Tree
 build_raw = foldM (\t (E k v s) -> I.insert_with I.Split k v s t) I.empty
 
-with_tree :: Ops t -> [E] -> (t -> Q.Property) -> Q.Property
+with_tree :: Ops t p -> [E] -> (t -> Q.Property) -> Q.Property
 with_tree o es f = case build o es of
   Nothing -> Q.counterexample "overflow" False
   Just t -> f t
 
-properties :: (Eq t, Show t) => String -> Ops t -> TestTree
+properties :: (Eq t, Show t) => String -> Ops t p -> TestTree
 properties name o@Ops {..} = testGroup ("properties (" <> name <> ")") [
     Q.testProperty "lookup agrees with a map model" $ \(Es _ es) ->
       with_tree o es $ \t ->
@@ -279,6 +304,41 @@ properties name o@Ops {..} = testGroup ("properties (" <> name <> ")") [
               rest = sum (fmap (toInteger . snd) (M.delete k m))
               fits = rest + toInteger s <= toInteger (maxBound :: Word64)
           in  Q.classify fits "fits" $ isJust (o_insert k "v" s t) Q.=== fits
+  ]
+
+-- split proofs, which run only as deep as their key's slot
+split_proofs :: TestTree
+split_proofs = testGroup "split proofs" [
+    Q.testProperty "proofs end at their key's slot" $ \x@(Es _ es) ->
+      Q.forAll (pick x) $ \k ->
+        with_tree split_ops es $ \t ->
+          let Proof nb ps = prove k t
+              neighbor (Neighbor k' _ _) = raw_key k'
+          in  (length ps, fmap neighbor nb)
+                Q.=== R.slot (raw (model es)) (raw_key k)
+
+  , Q.testProperty "a present key's own leaf proves nothing" $
+      \(Es _ es) ->
+        with_tree split_ops es $ \t ->
+          Q.property $ all
+            (\(k, (v, s)) ->
+               let Proof _ ps = prove k t
+                   own = Proof (Just (Neighbor k (I.hash_value v) s)) ps
+               in     not (verify k mempty 0 own (root t))
+                   && not (verify k v s own (root t)))
+            (M.toList (model es))
+
+  , Q.testProperty "exclusion proofs reject a forged neighbor" $
+      \x@(Es _ es) -> Q.forAll (pick x) $ \k ->
+        with_tree split_ops es $ \t -> case prove k t of
+          Proof (Just (Neighbor k' h s)) ps ->
+            let r = root t
+                with n = verify k mempty 0 (Proof (Just n) ps) r
+            in  Q.property $
+                     with (Neighbor k' h s)
+                  && not (with (Neighbor k' h (s + 1)))
+                  && not (with (Neighbor k h s))
+          Proof Nothing _ -> Q.discard
   ]
 
 -- the shape of the underlying tree, which doesn't depend on the scheme

@@ -22,7 +22,9 @@ module Data.MSSMT.Internal (
 
   -- * Hashing
   , native
-  , hash_leaf
+  , hash_value
+  , hash_leaf_split
+  , hash_leaf_aggregate
   , hash_node_split
   , hash_node_split_native
   , hash_node_split_pure
@@ -42,9 +44,11 @@ module Data.MSSMT.Internal (
   , root_with
 
   -- * Proofs
-  , Proof(..)
-  , prove_with
-  , verify_with
+  , Neighbor(..)
+  , prove_split
+  , verify_split
+  , prove_aggregate
+  , verify_aggregate
   ) where
 
 import Data.Bits (testBit)
@@ -90,30 +94,22 @@ data Tree =
 _HEIGHT :: Int
 _HEIGHT = 256
 
--- hashes of empty subtrees under a scheme, four words per depth; an
--- empty subtree is the full subtree of empty leaves, hashed as any
+-- hashes of empty subtrees in an aggregate tree, four words per depth:
+-- an empty subtree is the full subtree of empty leaves, hashed as any
 -- other subtree
-empties_with :: Scheme -> PA.PrimArray Word64
-empties_with sc = PA.primArrayFromListN (4 * (_HEIGHT + 1))
+empties :: PA.PrimArray Word64
+empties = PA.primArrayFromListN (4 * (_HEIGHT + 1))
   . concatMap (\(Hash a b c d) -> [a, b, c, d])
   . reverse . take (_HEIGHT + 1) $
-    iterate (\h -> hash_branch sc h 0 h 0) (hash_leaf mempty 0)
-
-empties :: PA.PrimArray Word64
-empties = empties_with Split
+    iterate (\h -> hash_node_aggregate h h 0) (hash_leaf_aggregate mempty 0)
 {-# NOINLINE empties #-}
 
-empties_aggregate :: PA.PrimArray Word64
-empties_aggregate = empties_with Aggregate
-{-# NOINLINE empties_aggregate #-}
-
--- hash of the empty subtree at the given depth
+-- hash of the empty subtree at the given depth; in a split tree, it's
+-- the zero hash at any depth
 empty_hash :: Scheme -> Int -> Hash
-empty_hash sc d = Hash (ix 0) (ix 1) (ix 2) (ix 3) where
-  es = case sc of
-    Split     -> empties
-    Aggregate -> empties_aggregate
-  ix i = PA.indexPrimArray es (4 * d + i)
+empty_hash Split _ = Hash 0 0 0 0
+empty_hash Aggregate d = Hash (ix 0) (ix 1) (ix 2) (ix 3) where
+  ix i = PA.indexPrimArray empties (4 * d + i)
 {-# INLINE empty_hash #-}
 
 -- commitment of a subtree at the given depth
@@ -135,6 +131,19 @@ bit :: Key -> Int -> Bool
 bit (Key k) d = testBit (BU.unsafeIndex k (d `quot` 8)) (d `rem` 8)
 {-# INLINE bit #-}
 
+-- whether two keys' paths agree above the given depth
+agree :: Key -> Key -> Int -> Bool
+agree k k' d = all (\j -> bit k j == bit k' j) [0 .. d - 1]
+
+-- a key, as a hash's words
+key_hash :: Key -> Hash
+key_hash (Key k) = unsafe_hash k
+
+-- a leaf's hash under a scheme
+hash_leaf_with :: Scheme -> Key -> BS.ByteString -> Word64 -> Hash
+hash_leaf_with Split k v s = hash_leaf_split (key_hash k) (hash_value v) s
+hash_leaf_with Aggregate _ v s = hash_leaf_aggregate v s
+
 -- the first depth, at or below the given one, at which two keys' paths
 -- diverge; callers ensure the keys are distinct, and agree above it
 diverge :: Key -> Key -> Int -> Int
@@ -144,10 +153,13 @@ diverge k k' = go where
     | otherwise = go (d + 1)
 
 -- raise a single-leaf subtree's commitment from one depth to a
--- shallower one, pairing it with an empty sibling at each level between
+-- shallower one: in a split tree, it's the same at any depth, and in an
+-- aggregate tree, it's paired with an empty sibling at each level
+-- between
 raise#
   :: Scheme -> Buffer -> Buffer -> Key -> Int -> Int -> Commitment
   -> State# Exts.RealWorld -> (# State# Exts.RealWorld, Commitment #)
+raise# Split _ _ _ _ _ c = \s0 -> (# s0, c #)
 raise# sc st bk k to from (Commitment h0 s) = go (from - 1) h0 where
   go !d !h s0
     | d < to = let !c = Commitment h s in (# s0, c #)
@@ -249,7 +261,7 @@ insert_with sc k v s t
     | s > maxBound - rest = Nothing
     -- an empty value with zero sum is the empty leaf
     | BS.null v && s == 0 = Just (delete_with sc k t)
-    | otherwise = Just (insert_leaf sc k (hash_leaf v s) s v t)
+    | otherwise = Just (insert_leaf sc k (hash_leaf_with sc k v s) s v t)
   where
     rest = total t - maybe 0 snd (lookup k t)
 
@@ -285,53 +297,104 @@ root_with sc = commit sc 0
 
 -- proofs ---------------------------------------------------------------------
 
--- | A merkle proof: the commitments of a leaf's 256 siblings, ordered
---   from the leaf up to the root.
-newtype Proof = Proof [Commitment]
+-- | Another key's leaf, at which a key's path ends: its key, the hash
+--   of its value, and its sum.
+data Neighbor = Neighbor !Key {-# UNPACK #-} !Hash {-# UNPACK #-} !Word64
   deriving (Eq, Show)
 
--- | Produce a proof for the leaf at a key under a scheme.
---
---   If no leaf exists at the key, this proves its exclusion.
-prove_with :: Scheme -> Key -> Tree -> Proof
-prove_with sc k t0 = with_scratch $ \st bk ->
-  let -- empty siblings at depths j through j1 - 1
-      pad j j1 acc
-        | j == j1 = acc
-        | otherwise =
-            pad (j + 1) j1 (Commitment (empty_hash sc (j + 1)) 0 : acc)
-      go !d acc t s0 = case t of
-        Empty -> (# s0, Proof (pad d _HEIGHT acc) #)
-        Leaf (Commitment _ s') lh' k' _
-          | k' == k   -> (# s0, Proof (pad d _HEIGHT acc) #)
-          | otherwise ->
-              -- the leaf's subtree is the sibling where the paths diverge
-              let p  = diverge k k' d
-                  c0 = Commitment lh' s'
-              in  case raise# sc st bk k' (p + 1) _HEIGHT c0 s0 of
-                    (# s1, c #) ->
-                      (# s1, Proof (pad (p + 1) _HEIGHT (c : pad d p acc)) #)
-        Node l _ r
-          | bit k d   -> go (d + 1) (commit sc (d + 1) l : acc) r s0
-          | otherwise -> go (d + 1) (commit sc (d + 1) r : acc) l s0
-  in  go 0 [] t0
-
--- | Verify that a value and sum sit at a key, under a root and a
---   scheme.
---
---   An empty value with zero sum verifies the key's exclusion. Proofs
---   whose branch sums overflow are rejected.
-verify_with
-  :: Scheme -> Key -> BS.ByteString -> Word64 -> Proof -> Commitment
-  -> Bool
-verify_with sc k v s (Proof sibs) r = with_scratch $ \st bk ->
+-- the root above a commitment at the given depth on a key's path, given
+-- that many siblings, from the deepest up; 'Nothing' if a branch's sum
+-- overflows. callers ensure the depth is at most 256
+climb
+  :: Scheme -> Key -> Int -> Commitment -> [Commitment] -> Maybe Commitment
+climb sc k d0 (Commitment h0 n0) sibs = with_scratch $ \st bk ->
   let go !d !h !hs ps s0 = case ps of
-        [] -> (# s0, d == -1 && Commitment h hs == r #)
+        []
+          | d == -1   -> (# s0, Just (Commitment h hs) #)
+          | otherwise -> (# s0, Nothing #)
         Commitment g gs : rest
-          | d < 0 || gs > maxBound - hs -> (# s0, False #)
+          | d < 0 || gs > maxBound - hs -> (# s0, Nothing #)
           | otherwise ->
               case if   bit k d
                    then hash_branch# sc st bk g gs h hs s0
                    else hash_branch# sc st bk h hs g gs s0 of
                 (# s1, p #) -> go (d - 1) p (hs + gs) rest s1
-  in  go (_HEIGHT - 1) (hash_leaf v s) s sibs
+  in  go (d0 - 1) h0 n0 sibs
+
+-- | The siblings along a key's path in a split tree, from the deepest up
+--   to the root's, and the leaf the path ends at, where that's another
+--   key's.
+prove_split :: Key -> Tree -> (Maybe Neighbor, [Commitment])
+prove_split k = go 0 [] where
+  go !d acc t = case t of
+    Empty -> (Nothing, acc)
+    Leaf (Commitment _ s) _ k' v
+      | k' == k   -> (Nothing, acc)
+      | otherwise -> (Just (Neighbor k' (hash_value v) s), acc)
+    Node l _ r
+      | bit k d   -> go (d + 1) (commit Split (d + 1) l : acc) r
+      | otherwise -> go (d + 1) (commit Split (d + 1) r : acc) l
+
+-- | Verify that a value and sum sit at a key in a split tree, under a
+--   root, given the siblings along the key's path, and the leaf the path
+--   ends at, where that's another key's.
+--
+--   An empty value with zero sum verifies the key's exclusion, for which
+--   the path must end at an empty subtree or at another key's leaf.
+--   Proofs with more than 256 siblings, or whose branch sums overflow,
+--   are rejected.
+verify_split
+  :: Key -> BS.ByteString -> Word64 -> Maybe Neighbor -> [Commitment]
+  -> Commitment -> Bool
+verify_split k v s nb sibs r = d <= _HEIGHT && case start of
+    Nothing -> False
+    Just c  -> climb Split k d c sibs == Just r
+  where
+    d = length sibs
+    vacant = BS.null v && s == 0
+    start = case nb of
+      Nothing
+        | vacant    -> Just (commit Split d Empty)
+        | otherwise -> Just (Commitment (hash_leaf_with Split k v s) s)
+      Just (Neighbor k' h s')
+        | vacant && k' /= k && agree k k' d ->
+            Just (Commitment (hash_leaf_split (key_hash k') h s') s')
+        | otherwise -> Nothing
+
+-- | The siblings along a key's path in an aggregate tree: all 256 of
+--   them, from the leaf up to the root's.
+prove_aggregate :: Key -> Tree -> [Commitment]
+prove_aggregate k t0 = with_scratch $ \st bk ->
+  let -- empty siblings at depths j through j1 - 1
+      pad j j1 acc
+        | j == j1 = acc
+        | otherwise =
+            pad (j + 1) j1 (commit Aggregate (j + 1) Empty : acc)
+      go !d acc t s0 = case t of
+        Empty -> (# s0, pad d _HEIGHT acc #)
+        Leaf (Commitment _ s') lh' k' _
+          | k' == k   -> (# s0, pad d _HEIGHT acc #)
+          | otherwise ->
+              -- the leaf's subtree is the sibling where the paths diverge
+              let p  = diverge k k' d
+                  c0 = Commitment lh' s'
+              in  case raise# Aggregate st bk k' (p + 1) _HEIGHT c0 s0 of
+                    (# s1, c #) ->
+                      (# s1, pad (p + 1) _HEIGHT (c : pad d p acc) #)
+        Node l _ r
+          | bit k d   -> go (d + 1) (commit Aggregate (d + 1) l : acc) r s0
+          | otherwise -> go (d + 1) (commit Aggregate (d + 1) r : acc) l s0
+  in  go 0 [] t0
+
+-- | Verify that a value and sum sit at a key in an aggregate tree, under
+--   a root, given the 256 siblings along the key's path.
+--
+--   An empty value with zero sum verifies the key's exclusion. Proofs
+--   whose branch sums overflow are rejected.
+verify_aggregate
+  :: Key -> BS.ByteString -> Word64 -> [Commitment] -> Commitment -> Bool
+verify_aggregate k v s sibs r =
+     length sibs == _HEIGHT
+  && climb Aggregate k _HEIGHT leaf sibs == Just r
+  where
+    leaf = Commitment (hash_leaf_aggregate v s) s
