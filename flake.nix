@@ -32,6 +32,7 @@
         lib = "mssmt";
 
         pkgs = import nixpkgs { inherit system; };
+        hlib = pkgs.haskell.lib;
 
         hpkgs = pkgs.haskell.packages.ghc910.extend (new: old: {
           ppad-base16 = ppad-base16.packages.${system}.default;
@@ -49,11 +50,15 @@
           packages.default = hpkgs.${lib};
 
           devShells.default = hpkgs.shellFor {
-            packages = p: [ p.${lib} ];
+            packages = p: [
+              (hlib.doBenchmark p.${lib})
+            ];
 
             buildInputs = [
               cabal
             ];
+
+            doBenchmark = true;
 
             shellHook = ''
               PS1="[${lib}] \w$ "
