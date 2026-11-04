@@ -25,6 +25,7 @@ library
       -Wall
   exposed-modules:
       Data.MSSMT
+    , Data.MSSMT.Internal
   build-depends:
       base >= 4.11 && < 5
     , bytestring >= 0.10.2 && < 0.13
@@ -37,7 +38,8 @@ test-suite mssmt-tests
   hs-source-dirs:      test
   main-is:             Main.hs
   other-modules:
-      Vectors
+      Reference
+    , Vectors
 
   ghc-options:
     -rtsopts -Wall -O2
@@ -49,6 +51,7 @@ test-suite mssmt-tests
     , containers
     , mssmt
     , ppad-base16
+    , ppad-sha256
     , tasty
     , tasty-hunit
     , tasty-quickcheck

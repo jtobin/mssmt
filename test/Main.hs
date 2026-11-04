@@ -8,11 +8,13 @@ import qualified Data.ByteString as BS
 import qualified Data.Map.Strict as M
 import Data.Maybe (isJust)
 import Data.MSSMT
+import qualified Data.MSSMT.Internal as I
 import Data.Word (Word32, Word64)
 import Prelude hiding (lookup)
 import Test.Tasty
 import Test.Tasty.HUnit
 import qualified Test.Tasty.QuickCheck as Q
+import qualified Reference as R
 import qualified Vectors as V
 
 main :: IO ()
@@ -20,6 +22,7 @@ main = do
   vs <- traverse load files
   defaultMain $ testGroup "mssmt" [
       units
+    , hashing
     , properties
     , testGroup "taproot-assets vectors" (zipWith V.execute files vs)
     ]
@@ -52,6 +55,9 @@ units = testGroup "units" [
       case key (BS.replicate 32 0) of
         Nothing -> assertFailure "key"
         Just k -> assertEqual mempty (Just empty) (insert k mempty 0 empty)
+  , testCase "the empty tree is the full tree of empty leaves" $
+      let Commitment h s = root empty
+      in  assertEqual mempty (R.root M.empty) (serialize_hash h, s)
   , testCase "proofs have 256 siblings" $
       case key (BS.replicate 32 0) of
         Nothing -> assertFailure "key"
@@ -65,6 +71,37 @@ units = testGroup "units" [
             assertBool "long" $
               not (verify k "a" 1 (Proof (ps <> take 1 ps)) (root t))
   ]
+
+-- hashing --------------------------------------------------------------------
+
+gen_hash :: Q.Gen Hash
+gen_hash = fmap BS.pack (Q.vector 32) `Q.suchThatMap` parse_hash
+
+-- each hash agrees with the reference; the native paths are checked
+-- only where hardware SHA-256 is available
+hashing :: TestTree
+hashing = testGroup "hashing" $ [
+      Q.testProperty "hash_leaf ~ reference" $ \v -> Q.forAll big $ \s ->
+        serialize_hash (I.hash_leaf (BS.pack v) s)
+          Q.=== R.hash_leaf (BS.pack v) s
+    , split "hash_node_pure" I.hash_node_pure
+    , aggregate "hash_node_aggregate_pure" I.hash_node_aggregate_pure
+    ]
+  <> [ split "hash_node_native" I.hash_node_native | I.native ]
+  <> [ aggregate "hash_node_aggregate_native" I.hash_node_aggregate_native
+     | I.native
+     ]
+  where
+    split name f = Q.testProperty (name <> " ~ reference") $
+      Q.forAll gen_hash $ \l -> Q.forAll big $ \sl ->
+      Q.forAll gen_hash $ \r -> Q.forAll big $ \sr ->
+        serialize_hash (f l sl r sr)
+          Q.=== R.hash_node (serialize_hash l) sl (serialize_hash r) sr
+    aggregate name f = Q.testProperty (name <> " ~ reference") $
+      Q.forAll gen_hash $ \l -> Q.forAll gen_hash $ \r ->
+      Q.forAll big $ \s ->
+        serialize_hash (f l r s)
+          Q.=== R.hash_node_aggregate (serialize_hash l) (serialize_hash r) s
 
 -- properties -----------------------------------------------------------------
 
@@ -113,6 +150,10 @@ big = Q.oneof [
   , (maxBound -) . fromIntegral <$> (Q.arbitrary :: Q.Gen Word32)
   ]
 
+-- key the model by raw bytes
+raw :: M.Map Key a -> M.Map BS.ByteString a
+raw = M.mapKeysMonotonic (\(I.Key bs) -> bs)
+
 with_tree :: [E] -> (Tree -> Q.Property) -> Q.Property
 with_tree es f = case build es of
   Nothing -> Q.counterexample "overflow" False
@@ -129,6 +170,19 @@ properties = testGroup "properties" [
       with_tree es $ \t ->
         let Commitment _ s = root t
         in  toInteger s Q.=== sum (fmap (toInteger . snd) (model es))
+
+  , Q.testProperty "root agrees with the reference" $ \(Es _ es) ->
+      with_tree es $ \t ->
+        let Commitment h s = root t
+        in  (serialize_hash h, s) Q.=== R.root (raw (model es))
+
+  , Q.testProperty "aggregate root agrees with the reference" $ \(Es _ es) ->
+      let ins t (E k v s) = I.insert_with I.Aggregate k v s t
+      in  case foldM ins empty es of
+            Nothing -> Q.counterexample "overflow" False
+            Just t ->
+              let Commitment h s = I.root_with I.Aggregate t
+              in  (serialize_hash h, s) Q.=== R.root_aggregate (raw (model es))
 
   , Q.testProperty "trees are independent of insertion history" $
       \(Es _ es) ->

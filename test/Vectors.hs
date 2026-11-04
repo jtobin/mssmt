@@ -20,6 +20,10 @@ import qualified Data.ByteString.Char8 as B8
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.MSSMT
+import Data.MSSMT.Internal (
+    Scheme(..), delete_with, insert_with, prove_with, root_with
+  , verify_with
+  )
 import qualified Data.Set as S
 import Data.Word (Word64)
 import Test.Tasty (TestTree, testGroup)
@@ -63,33 +67,34 @@ inserting ls ks = filter (\(Leaf k _ _) -> S.member k set) ls where
   set = S.fromList ks
 
 insert_all :: Tree -> [Leaf] -> Maybe Tree
-insert_all = foldM (\t (Leaf k v s) -> insert k v s t)
+insert_all = foldM (\t (Leaf k v s) -> insert_with Aggregate k v s t)
 
 execute_valid :: [Leaf] -> Valid -> TestTree
 execute_valid ls Valid {..} = testGroup v_comment [
       testCase "root" $
-        assertEqual mempty (Just v_root) (fmap root tree)
+        assertEqual mempty (Just v_root) (fmap (root_with Aggregate) tree)
     , testCase ("inclusion proofs (" <> show (length v_included) <> ")") $
         forM_ (zip [0 :: Int ..] v_included) $ \(i, (k, p)) ->
           case (tree, M.lookup k leaves) of
             (Just t, Just (Leaf _ v s)) -> do
-              assertEqual ("prove " <> show i) p (prove k t)
-              assertBool ("verify " <> show i) (verify k v s p (root t))
+              assertEqual ("prove " <> show i) p (prove_with Aggregate k t)
+              assertBool ("verify " <> show i) $
+                verify_with Aggregate k v s p (root_with Aggregate t)
             _ -> assertFailure ("missing tree or leaf " <> show i)
     , testCase ("exclusion proofs (" <> show (length v_excluded) <> ")") $
         forM_ (zip [0 :: Int ..] v_excluded) $ \(i, (k, p)) ->
           case tree of
             Just t -> do
-              assertEqual ("prove " <> show i) p (prove k t)
-              assertBool ("verify " <> show i)
-                (verify k mempty 0 p (root t))
+              assertEqual ("prove " <> show i) p (prove_with Aggregate k t)
+              assertBool ("verify " <> show i) $
+                verify_with Aggregate k mempty 0 p (root_with Aggregate t)
             Nothing -> assertFailure "missing tree"
     ]
   where
     leaves = M.fromList [(k, l) | l@(Leaf k _ _) <- ls]
     tree = do
       t <- insert_all empty (inserting ls v_inserted)
-      insert_all (foldr delete t v_deleted) v_replaced
+      insert_all (foldr (delete_with Aggregate) t v_deleted) v_replaced
 
 -- every insert but the last succeeds; the last overflows
 execute_invalid :: [Leaf] -> Invalid -> TestTree
@@ -176,11 +181,11 @@ decompress bs0 = do
     es <- empties
     Proof <$> fill bits nodes es
   where
-    -- empty-subtree commitments, leaf up: the siblings of any key in
-    -- the empty tree
+    -- aggregate empty-subtree commitments, leaf up: the siblings of any
+    -- key in the empty tree
     empties = do
       k <- key (BS.replicate 32 0)
-      let Proof es = prove k empty
+      let Proof es = prove_with Aggregate k empty
       pure es
 
     siblings :: Int -> BS.ByteString -> Maybe ([Commitment], BS.ByteString)
