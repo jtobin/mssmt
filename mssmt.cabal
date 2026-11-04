@@ -2,6 +2,8 @@ cabal-version:      3.0
 name:               mssmt
 version:            0.1.0
 synopsis:           A merkle-sum sparse merkle tree
+license:            MIT
+license-file:       LICENSE
 author:             Jared Tobin
 maintainer:         jared@jtobin.io
 category:           Data Structures

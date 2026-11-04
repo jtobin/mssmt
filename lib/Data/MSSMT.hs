@@ -3,6 +3,9 @@
 
 -- |
 -- Module: Data.MSSMT
+-- Copyright: (c) 2026 Jared Tobin
+-- License: MIT
+-- Maintainer: Jared Tobin <jared@jtobin.io>
 --
 -- A merkle-sum sparse merkle tree (MS-SMT), after the construction
 -- used by Taproot Assets.
