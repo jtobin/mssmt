@@ -42,6 +42,12 @@ units = testGroup "units" [
       assertBool "31" (not (isJust (key (BS.replicate 31 0))))
       assertBool "32" (isJust (key (BS.replicate 32 0)))
       assertBool "33" (not (isJust (key (BS.replicate 33 0))))
+  , testCase "hashes are 32 bytes" $ do
+      assertBool "31" (not (isJust (parse_hash (BS.replicate 31 0))))
+      assertBool "33" (not (isJust (parse_hash (BS.replicate 33 0))))
+  , Q.testProperty "serialize_hash . parse_hash ~ id" $
+      Q.forAll (BS.pack <$> Q.vector 32) $ \bs ->
+        fmap serialize_hash (parse_hash bs) Q.=== Just bs
   , testCase "an empty value with zero sum is the empty leaf" $
       case key (BS.replicate 32 0) of
         Nothing -> assertFailure "key"

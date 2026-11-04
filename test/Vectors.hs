@@ -119,7 +119,7 @@ instance A.FromJSON Leaf where
 
 instance A.FromJSON Valid where
   parseJSON = A.withObject "Valid" $ \o -> do
-    h <- o .: "root_hash" >>= parse_hex
+    h <- o .: "root_hash" >>= parse_hex >>= parse_digest
     s <- o .: "root_sum" >>= parse_sum
     Valid (Pair h s)
       <$> (list o "inserted_leaves" >>= traverse parse_key)
@@ -145,6 +145,9 @@ parse_case = A.withObject "ProofCase" $ \o -> (,)
 
 parse_hex :: String -> AT.Parser BS.ByteString
 parse_hex s = maybe (fail ("bad hex: " <> s)) pure (B16.decode (B8.pack s))
+
+parse_digest :: BS.ByteString -> AT.Parser Hash
+parse_digest bs = maybe (fail "bad hash") pure (parse_hash bs)
 
 parse_key :: String -> AT.Parser Key
 parse_key s = parse_hex s >>= maybe (fail ("bad key: " <> s)) pure . key
@@ -187,8 +190,9 @@ decompress bs0 = do
       | otherwise = do
           let (h, rest0) = BS.splitAt 32 bs
               (s, rest1) = BS.splitAt 8 rest0
+          d <- parse_hash h
           (ps, rest) <- siblings (n - 1) rest1
-          pure (Pair h (be s) : ps, rest)
+          pure (Pair d (be s) : ps, rest)
 
     fill (b:bs) ns (e:es)
       | b = (e :) <$> fill bs ns es
