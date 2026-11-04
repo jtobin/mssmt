@@ -39,6 +39,7 @@ module Data.MSSMT.Hash (
   , Buffer
   , with_scratch
   , hash_branch#
+  , hash_leaf_split#
   ) where
 
 import qualified Crypto.Hash.SHA256 as SHA256
@@ -346,3 +347,13 @@ hash_branch# sc st bk l sl r sr s0
       Aggregate -> hash_node_aggregate# st bk l r (sl + sr) s0
   | otherwise = (# s0, hash_branch sc l sl r sr #)
 {-# INLINE hash_branch# #-}
+
+-- | 'hash_leaf_split', over the given state and block arrays where
+--   hardware SHA-256 is available.
+hash_leaf_split#
+  :: Buffer -> Buffer -> Hash -> Hash -> Word64
+  -> State# Exts.RealWorld -> (# State# Exts.RealWorld, Hash #)
+hash_leaf_split# st bk k vh s s0
+  | native    = hash_node_aggregate# st bk k vh s s0
+  | otherwise = (# s0, hash_leaf_split k vh s #)
+{-# INLINE hash_leaf_split# #-}

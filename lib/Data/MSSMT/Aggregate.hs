@@ -43,6 +43,7 @@ module Data.MSSMT.Aggregate (
   ) where
 
 import qualified Data.ByteString as BS
+import Data.Coerce (coerce)
 import Data.MSSMT.Internal (
     Commitment(..), Hash, Key, Scheme(..), key, parse_hash
   , serialize_hash
@@ -64,7 +65,7 @@ empty = Tree I.empty
 --
 --   Returns 'Nothing' if the tree's sum would overflow.
 insert :: Key -> BS.ByteString -> Word64 -> Tree -> Maybe Tree
-insert k v s (Tree t) = fmap Tree (I.insert_with Aggregate k v s t)
+insert k v s (Tree t) = coerce (I.insert_with Aggregate k v s t)
 
 -- | Delete the leaf at a key.
 delete :: Key -> Tree -> Tree
