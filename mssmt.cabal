@@ -9,6 +9,7 @@ maintainer:         jared@jtobin.io
 category:           Data Structures
 build-type:         Simple
 tested-with:        GHC == 9.10.3
+extra-doc-files:    CHANGELOG
 extra-source-files:
     etc/mssmt_tree_deletion.json
   , etc/mssmt_tree_error_cases.json

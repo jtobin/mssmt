@@ -1,0 +1,10 @@
+# Changelog
+
+- 0.1.0 (2026-11-05)
+  * Initial release, supporting in-memory Merkle-Sum Sparse Merkle Trees
+    whose branches commit to the hash and sum of each of their children
+    ("Data.MSSMT.Split"), or to their children's hashes and the sum of
+    their sums ("Data.MSSMT.Aggregate"), with insertion (one at a time or
+    batched), deletion, lookup, and inclusion and exclusion proofs.
+  * Trees may be held partly elsewhere, as in a store, with operations
+    loading only the paths they touch ("Data.MSSMT.Internal").
