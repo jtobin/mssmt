@@ -1,5 +1,5 @@
 {
-  description = "A high-performance in-memory merkle-sum sparse merkle tree.";
+  description = "A high-performance in-memory Merkle-Sum Sparse Merkle Tree.";
 
   inputs = {
     ppad-base16 = {

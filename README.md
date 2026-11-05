@@ -1,6 +1,6 @@
 # mssmt
 
-A high-performance, in-memory merkle-sum sparse merkle tree (MS-SMT).
+A high-performance, in-memory Merkle-Sum Sparse Merkle Tree (MS-SMT).
 
 An MS-SMT maps 256-bit keys to values carrying sums. Its root commits
 to every leaf and to the total of their sums, and it can prove any
@@ -13,9 +13,7 @@ tree type:
   run only as deep as is needed to set a key apart.
 
 * `Data.MSSMT.Aggregate`: each branch commits to its children's hashes
-  and the sum of their sums, at a fixed depth of 256. Roots and proofs
-  agree with those of the [Taproot Assets][tapd] MS-SMT, and are tested
-  against its vectors.
+  and the sum of their sums, at a fixed depth of 256.
 
 ## Usage
 
@@ -87,7 +85,6 @@ $ cabal repl mssmt
 to get a REPL for the main library, or `cabal test` to run the test
 suite.
 
-[tapd]: https://github.com/lightninglabs/taproot-assets
 [sha256]: https://github.com/ppad-tech/sha256
 [nixos]: https://nixos.org/
 [flake]: https://nixos.org/manual/nix/unstable/command-ref/new-cli/nix3-flake.html
