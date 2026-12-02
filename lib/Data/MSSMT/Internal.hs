@@ -63,7 +63,7 @@ import Data.Bits (testBit)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Unsafe as BU
 import Data.MSSMT.Hash
-import Data.List (partition, sortBy)
+import Data.List (sortBy)
 import qualified Data.Primitive.PrimArray as PA
 import Data.Ord (comparing)
 import Data.Void (Void, absurd)
@@ -345,6 +345,15 @@ item_key (Put k _ _) = k
 item_key (Del k) = k
 item_key (Kept k _ _ _) = k
 
+-- items whose paths go left and right at a depth
+split :: Int -> [Item] -> ([Item], [Item])
+split d = go [] [] where
+  go !ls !rs is = case is of
+    [] -> (ls, rs)
+    i : rest
+      | bit (item_key i) d -> go ls (i : rs) rest
+      | otherwise -> go (i : ls) rs rest
+
 -- apply a batch of puts and deletions, at distinct keys, rehashing each
 -- changed node once over one pair of state and block arrays. callers
 -- rule out sum overflow
@@ -359,7 +368,7 @@ batch sc items0 t0 = with_scratch $ \st bk s00 ->
           | any ((== k') . item_key) items -> done# (build d items s0)
           | otherwise -> done# (build d (Kept k' lh' s' v' : items) s0)
         Node l _ r ->
-          let (ls, rs) = partition (\i -> not (bit (item_key i) d)) items
+          let (ls, rs) = split d items
               side u is s1
                 | null is   = (# s1, (# u | #) #)
                 | otherwise = go (d + 1) u is s1
@@ -377,7 +386,7 @@ batch sc items0 t0 = with_scratch $ \st bk s00 ->
           (# s1, lh #) -> leaf# sc st bk d k lh s v s1
         [Kept k lh s v] -> leaf# sc st bk d k lh s v s0
         is ->
-          let (ls, rs) = partition (\i -> not (bit (item_key i) d)) is
+          let (ls, rs) = split d is
           in  case build (d + 1) ls s0 of
                 (# s1, l #) -> case build (d + 1) rs s1 of
                   (# s2, r #) -> node# sc st bk d l r s2
