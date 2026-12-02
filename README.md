@@ -7,8 +7,7 @@ A high-performance, in-memory Merkle-Sum Sparse Merkle Tree (MS-SMT).
 
 An MS-SMT maps 256-bit keys to values carrying sums. Its root commits
 to every leaf and to the total of their sums, and it can prove any
-key's inclusion or exclusion. There are two kinds, each with its own
-tree type:
+key's inclusion or exclusion. There are two kinds:
 
 * `Data.MSSMT.Split`, re-exported by `Data.MSSMT`: each branch commits
   to the hash and sum of each of its children, and a subtree holding a
@@ -66,9 +65,8 @@ Apple M4, operations take roughly:
   verify   0.75 μs
 ```
 
-and the tree holds about 190 bytes per leaf. Use `cabal bench` to run
-the benchmark suites. You should compile with the 'llvm' flag for
-maximum performance.
+Use `cabal bench` to run the benchmark suites. You should compile with
+the 'llvm' flag for maximum performance.
 
 ## Development
 
