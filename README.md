@@ -1,5 +1,8 @@
 # mssmt
 
+[![](https://img.shields.io/hackage/v/mssmt?color=blue)](https://hackage.haskell.org/package/mssmt)
+![](https://img.shields.io/badge/license-MIT-brightgreen)
+
 A high-performance, in-memory Merkle-Sum Sparse Merkle Tree (MS-SMT).
 
 An MS-SMT maps 256-bit keys to values carrying sums. Its root commits
