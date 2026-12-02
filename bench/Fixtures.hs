@@ -69,7 +69,8 @@ fixtures = Fixtures t (root t) k v s (prove k t) o (prove o t) n where
 -- a key whose path ends at the given key's leaf, diverging from it just
 -- beneath: the given key, with the bit beneath its leaf flipped
 near :: Key -> I.Tree Void -> Key
-near (I.Key bs) = flip_at . go 0 where
+near (I.Key h) = flip_at . go 0 where
+  bs = I.serialize_hash h
   go :: Int -> I.Tree Void -> Int
   go !d t = case t of
     I.Node l _ r -> go (d + 1) (if kbit d then r else l)

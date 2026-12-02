@@ -256,7 +256,7 @@ big = Q.oneof [
 
 -- a key's raw bytes
 raw_key :: Key -> BS.ByteString
-raw_key (I.Key bs) = bs
+raw_key (I.Key h) = I.serialize_hash h
 
 -- key the model by raw bytes
 raw :: M.Map Key a -> M.Map BS.ByteString a
@@ -264,7 +264,7 @@ raw = M.mapKeysMonotonic raw_key
 
 -- path bit at the given depth; LSB-first within each byte
 kbit :: Key -> Int -> Bool
-kbit (I.Key bs) d = testBit (BS.index bs (d `quot` 8)) (d `rem` 8)
+kbit k d = testBit (BS.index (raw_key k) (d `quot` 8)) (d `rem` 8)
 
 -- every branch holds two or more leaves, and every leaf's key follows
 -- its path
