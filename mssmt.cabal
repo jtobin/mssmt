@@ -40,7 +40,7 @@ library
   build-depends:
       base >= 4.11 && < 5
     , bytestring >= 0.10.2 && < 0.13
-    , ppad-sha256 >= 0.3 && < 0.4
+    , ppad-sha256 >= 0.3.6 && < 0.4
     , primitive >= 0.7 && < 0.10
 
 test-suite mssmt-tests
